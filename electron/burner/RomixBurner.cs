@@ -91,14 +91,15 @@ namespace Romix
 
         static uint HResult(Exception ex) { return (uint)Marshal.GetHRForException(Inner(ex)); }
 
-        const uint NotPrepared = 0xC0AA0502;
+        /// "Only valid when media has been prepared": 0xC0AA0602 from the raw (disc-at-once) writer, 0xC0AA0502 from the track-at-once one.
+        static bool IsNotPrepared(Exception ex) { uint hr = HResult(ex); return hr == 0xC0AA0602 || hr == 0xC0AA0502; }
 
         static string Friendly(Exception ex)
         {
             Exception e = Inner(ex);
             uint hr = HResult(ex);
             var se = ex as StepException;
-            if (hr == NotPrepared || hr == 0xC0AA0602)
+            if (IsNotPrepared(ex))
                 return se != null && se.Step == "write"
                     ? "The drive stopped accepting the disc partway through writing. Try a slower speed, or another blank disc."
                     : "The drive wasn't ready to write this disc. Take the disc out, put it back in, and try again.";
@@ -322,26 +323,39 @@ namespace Romix
             info["sectorTypes"] = offered;
             int sectorType = offered.Contains(wantSector) && (wantSector == 2 || wantSector == 3) ? wantSector : offered.Contains(2) ? 2 : offered.Contains(3) ? 3 : 0;
             if (sectorType == 0) throw new Exception("This drive doesn't support writing audio in one pass");
-            fmt.RequestedSectorType = sectorType;
             info["sectorType"] = sectorType;
+            // Some drives (e.g. HL-DT-ST GUE0N) only accept the write mode, and only report the disc's
+            // capacity, once the disc has been prepared. Then both are done right after PrepareMedia.
+            bool afterPrepare = false;
+            try { fmt.RequestedSectorType = sectorType; }
+            catch (Exception ex) { if (!IsNotPrepared(ex)) throw; afterPrepare = true; info["setAfterPrepare"] = true; }
 
             step = "build image";
             dynamic img = BuildImage(tracks, gapless, sectorType);
             object stream = img.CreateResultImage();
             int leadout = (int)img.StartOfLeadout;
-            int limit = (int)fmt.LastPossibleStartOfLeadout;
             info["leadout"] = leadout;
-            info["limit"] = limit;
-            if (leadout > limit) throw new Exception("The audio is " + ((leadout - limit) / 75) + " seconds too long for this disc");
+            int limit = -1;
+            try { limit = (int)fmt.LastPossibleStartOfLeadout; }
+            catch (Exception ex) { if (!IsNotPrepared(ex)) throw; info["limitAfterPrepare"] = true; }
+            if (limit >= 0)
+            {
+                info["limit"] = limit;
+                if (leadout > limit) throw new Exception("The audio is " + ((leadout - limit) / 75) + " seconds too long for this disc");
+            }
 
             var result = new Dictionary<string, object>(info);
             if (dryRun) return result;
 
             step = "set speed";
-            fmt.SetWriteSpeed(speed > 0 ? speed : -1, false); // -1 = drive maximum
-            info["requestedSpeed"] = speed;
-            info["speed"] = (int)fmt.CurrentWriteSpeed;
-            result["speed"] = info["speed"];
+            try
+            {
+                fmt.SetWriteSpeed(speed > 0 ? speed : -1, false); // -1 = drive maximum
+                info["requestedSpeed"] = speed;
+                info["speed"] = (int)fmt.CurrentWriteSpeed;
+                result["speed"] = info["speed"];
+            }
+            catch (Exception ex) { if (!IsNotPrepared(ex)) throw; afterPrepare = true; info["speedAfterPrepare"] = true; }
 
             bool events = false;
             try
@@ -371,6 +385,29 @@ namespace Romix
                 Emit(new Dictionary<string, object> { { "id", id }, { "event", "progress" }, { "phase", "prepare" } });
                 step = "prepare";
                 fmt.PrepareMedia();
+                if (afterPrepare || limit < 0)
+                {
+                    step = "set write mode";
+                    if (!info.ContainsKey("speed"))
+                    {
+                        fmt.SetWriteSpeed(speed > 0 ? speed : -1, false);
+                        info["requestedSpeed"] = speed;
+                        info["speed"] = (int)fmt.CurrentWriteSpeed;
+                        result["speed"] = info["speed"];
+                    }
+                    fmt.RequestedSectorType = sectorType;
+                    if (limit < 0)
+                    {
+                        limit = (int)fmt.LastPossibleStartOfLeadout;
+                        info["limit"] = limit;
+                        if (leadout > limit)
+                        {
+                            try { fmt.ReleaseMedia(); } catch { }
+                            throw new Exception("The audio is " + ((leadout - limit) / 75) + " seconds too long for this disc");
+                        }
+                    }
+                }
+                foreach (var k in info.Keys) result[k] = info[k];
                 step = "write";
                 fmt.WriteMedia(stream);
                 Emit(new Dictionary<string, object> { { "id", id }, { "event", "progress" }, { "phase", "finish" } });
@@ -380,7 +417,7 @@ namespace Romix
                 {
                     // Every sector was written; some drives close the disc themselves and then refuse the
                     // separate "close" request as "not prepared". Report it, and let the read-back check decide.
-                    if (HResult(ex) != NotPrepared) throw;
+                    if (!IsNotPrepared(ex)) throw;
                     result["closeWarning"] = "0x" + HResult(ex).ToString("X8");
                 }
                 step = "done";
