@@ -2,7 +2,7 @@ import { app, BrowserWindow, powerSaveBlocker } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { BurnProgress, BurnRequest, BurnResult, DriveInfo, VerifyReport } from "../src/shared/api";
 import { wavDataRange } from "../src/lib/wav";
@@ -75,7 +75,7 @@ function startHelper() {
       else {
         pending.delete(msg.id as number);
         if (msg.ok) p.resolve(msg.result);
-        else p.reject(new Error(String(msg.error ?? "The burner helper failed")));
+        else p.reject(Object.assign(new Error(String(msg.error ?? "The burner helper failed")), { code: msg.code, step: msg.step, info: msg.info }));
       }
     }
   });
@@ -181,11 +181,25 @@ async function toPcm(wavFile: string): Promise<string> {
   return out;
 }
 
+/** One line per burn in data/logs/burn.log: drive, disc, speed, write mode, and where it failed. */
+async function burnLog(entry: Record<string, unknown>) {
+  try {
+    await mkdir(paths.logs, { recursive: true });
+    await appendFile(join(paths.logs, "burn.log"), `${JSON.stringify({ at: new Date().toISOString(), app: app.getVersion(), ...entry })}\n`, "utf8");
+  } catch {
+    /* logging must never break a burn */
+  }
+}
+
 export async function burn(req: BurnRequest): Promise<BurnResult> {
   if (burning) return { ok: false, message: "A burn is already running" };
   burning = true;
   cancelled = false;
   const blocker = powerSaveBlocker.start("prevent-app-suspension");
+  const started = Date.now();
+  let lastProgress = "";
+  const log = (entry: Record<string, unknown>) =>
+    burnLog({ tracks: req.keys.length, speedRequested: req.speed, verify: req.verify, dryRun: Boolean(req.dryRun), sec: Math.round((Date.now() - started) / 1000), lastProgress, ...entry });
   try {
     progress({ phase: "build", progress: 0 });
     const rendered = await renderDisc({ keys: req.keys, options: req.options, trims: req.trims });
@@ -198,22 +212,29 @@ export async function burn(req: BurnRequest): Promise<BurnResult> {
     if (cancelled) return { ok: false, message: "Cancelled", cancelled: true };
 
     const gapless = req.options.gapMode !== "gap2";
-    const burnResult = await request<{ speed?: number }>(
+    const burnResult = await request<{ speed?: number; closeWarning?: string } & Record<string, unknown>>(
       "burn",
       { drive: req.driveId, tracks: pcm, gapless, speed: req.speed, eject: false, dryRun: Boolean(req.dryRun) },
       (e) => {
-        if (e.phase === "prepare") progress({ phase: "prepare" });
-        else if (e.phase === "finish") progress({ phase: "finish" });
-        else if (e.phase === "burn" && typeof e.count === "number" && (e.count as number) > 0) {
+        if (e.phase === "prepare") {
+          lastProgress = "prepare";
+          progress({ phase: "prepare" });
+        } else if (e.phase === "finish") {
+          lastProgress = "finish";
+          progress({ phase: "finish" });
+        } else if (e.phase === "burn" && typeof e.count === "number" && (e.count as number) > 0) {
           const done = ((e.lba as number) - (e.start as number)) / (e.count as number);
+          lastProgress = `write ${Math.round(Math.max(0, Math.min(1, done)) * 100)}%`;
           progress({ phase: "burn", progress: Math.max(0, Math.min(1, done)), remainingSec: e.remaining as number });
         }
       },
     );
+    await log({ result: req.dryRun ? "dry run ok" : burnResult.closeWarning ? "written, close refused" : "written", ...burnResult });
     if (req.dryRun) return { ok: true, dryRun: true };
 
     let verify: VerifyReport | undefined;
-    if (req.verify) {
+    // If the drive refused the final "close" after writing everything, only reading the disc back can tell whether it's good.
+    if (req.verify || burnResult.closeWarning) {
       progress({ phase: "verify", progress: 0 });
       // Give the drive a moment to re-read the freshly closed disc's table of contents.
       await new Promise((r) => setTimeout(r, 3000));
@@ -234,8 +255,11 @@ export async function burn(req: BurnRequest): Promise<BurnResult> {
     await recordBurn(req, verify, speedX).catch(() => undefined);
     return { ok: true, speedX, verify };
   } catch (e) {
+    const err = e as Error & { code?: string; step?: string; info?: Record<string, unknown> };
+    await log({ result: cancelled ? "stopped" : "failed", error: err?.message ?? String(e), code: err?.code, step: err?.step, ...(err?.info ?? {}) });
     if (cancelled) return { ok: false, message: "The burn was stopped", cancelled: true };
-    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+    const where = err?.step && err.step !== "done" ? ` (step: ${err.step}${err.code ? `, ${err.code}` : ""})` : "";
+    return { ok: false, message: (e instanceof Error ? e.message : String(e)) + where };
   } finally {
     powerSaveBlocker.stop(blocker);
     burning = false;

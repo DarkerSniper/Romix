@@ -57,7 +57,10 @@ namespace Romix
                 catch (Exception ex)
                 {
                     ReleaseStreams();
-                    Emit(new Dictionary<string, object> { { "id", id }, { "ok", false }, { "error", Friendly(ex) } });
+                    var err = new Dictionary<string, object> { { "id", id }, { "ok", false }, { "error", Friendly(ex) }, { "code", "0x" + HResult(ex).ToString("X8") } };
+                    var se = ex as StepException;
+                    if (se != null) { err["step"] = se.Step; if (se.Info != null) err["info"] = se.Info; }
+                    Emit(err);
                 }
             }
             return 0;
@@ -72,10 +75,33 @@ namespace Romix
             }
         }
 
+        /// A failure in one step of a burn, so Romix can say (and log) where it happened.
+        class StepException : Exception
+        {
+            public readonly string Step;
+            public readonly Dictionary<string, object> Info;
+            public StepException(string step, Exception inner, Dictionary<string, object> info) : base(inner.Message, inner) { Step = step; Info = info; }
+        }
+
+        static Exception Inner(Exception ex)
+        {
+            while ((ex is System.Reflection.TargetInvocationException || ex is StepException) && ex.InnerException != null) ex = ex.InnerException;
+            return ex;
+        }
+
+        static uint HResult(Exception ex) { return (uint)Marshal.GetHRForException(Inner(ex)); }
+
+        const uint NotPrepared = 0xC0AA0502;
+
         static string Friendly(Exception ex)
         {
-            Exception e = ex is System.Reflection.TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
-            uint hr = (uint)Marshal.GetHRForException(e);
+            Exception e = Inner(ex);
+            uint hr = HResult(ex);
+            var se = ex as StepException;
+            if (hr == NotPrepared || hr == 0xC0AA0602)
+                return se != null && se.Step == "write"
+                    ? "The drive stopped accepting the disc partway through writing. Try a slower speed, or another blank disc."
+                    : "The drive wasn't ready to write this disc. Take the disc out, put it back in, and try again.";
             switch (hr)
             {
                 case 0xC0AA0202: return "No disc in the drive";
@@ -83,6 +109,7 @@ namespace Romix
                 case 0xC0AA0205: return "The drive is being used by another program";
                 case 0xC0AA0206: return "This disc isn't supported. Use a blank CD-R or CD-RW.";
                 case 0xC0AA0207: return "The disc isn't blank";
+                case 0xC0AA0607: return "Insert a blank CD-R or CD-RW";
                 case 0xC0AA0400: return "The burn was cancelled";
                 case 0xC0AA0403: return "Couldn't read the audio files to burn";
                 case 0xC0AA0002: return "The drive stopped responding during the burn";
@@ -264,31 +291,57 @@ namespace Romix
             bool eject = Bool(req, "eject", true);
             int speed = Int(req, "speed", 0);
 
+            // What Romix knows about this burn, returned on success and attached to errors for the burn log.
+            var info = new Dictionary<string, object>();
+            string step = "open drive";
+            try
+            {
+                return BurnSteps(drive, tracks, gapless, dryRun, eject, speed, Int(req, "sectorType", 0), id, info, ref step);
+            }
+            catch (StepException) { throw; }
+            catch (Exception ex) { throw new StepException(step, ex, info); }
+        }
+
+        static object BurnSteps(string drive, List<string> tracks, bool gapless, bool dryRun, bool eject, int speed, int wantSector, object id, Dictionary<string, object> info, ref string step)
+        {
             dynamic rec = Recorder(drive);
+            try { info["drive"] = ((string)rec.VendorId).Trim() + " " + ((string)rec.ProductId).Trim() + " (firmware " + ((string)rec.ProductRevision).Trim() + ")"; } catch { }
+            step = "check disc";
             dynamic fmt = Create("IMAPI2.MsftDiscFormat2RawCD");
             if (!(bool)fmt.IsRecorderSupported(rec)) throw new Exception("This drive can't write audio CDs in one pass");
             if (!(bool)fmt.IsCurrentMediaSupported(rec)) throw new Exception("Insert a blank CD-R or CD-RW");
             fmt.Recorder = rec;
             fmt.ClientName = "Romix";
+            try { dynamic data = Create("IMAPI2.MsftDiscFormat2Data"); data.Recorder = rec; info["media"] = MediaName((int)data.CurrentPhysicalMediaType); } catch { }
             if (!(bool)fmt.MediaPhysicallyBlank) throw new Exception("The disc isn't blank");
 
-            // Prefer raw subcode (most exact), else P/Q only.
-            int sectorType = 0;
-            foreach (object s in (IEnumerable)fmt.SupportedSectorTypes) { int v = Convert.ToInt32(s); if (v == 3 || (v == 2 && sectorType != 3)) sectorType = v; }
+            // Write mode: P/Q subcode (2) is what audio burners normally use and what drives handle best.
+            // Raw P-W subcode (3) is only used if the drive offers nothing else, or Romix asks for it.
+            var offered = new List<int>();
+            foreach (object s in (IEnumerable)fmt.SupportedSectorTypes) offered.Add(Convert.ToInt32(s));
+            info["sectorTypes"] = offered;
+            int sectorType = offered.Contains(wantSector) && (wantSector == 2 || wantSector == 3) ? wantSector : offered.Contains(2) ? 2 : offered.Contains(3) ? 3 : 0;
             if (sectorType == 0) throw new Exception("This drive doesn't support writing audio in one pass");
             fmt.RequestedSectorType = sectorType;
+            info["sectorType"] = sectorType;
 
+            step = "build image";
             dynamic img = BuildImage(tracks, gapless, sectorType);
             object stream = img.CreateResultImage();
             int leadout = (int)img.StartOfLeadout;
             int limit = (int)fmt.LastPossibleStartOfLeadout;
+            info["leadout"] = leadout;
+            info["limit"] = limit;
             if (leadout > limit) throw new Exception("The audio is " + ((leadout - limit) / 75) + " seconds too long for this disc");
 
-            var result = new Dictionary<string, object> { { "leadout", leadout }, { "limit", limit }, { "sectorType", sectorType } };
+            var result = new Dictionary<string, object>(info);
             if (dryRun) return result;
 
+            step = "set speed";
             fmt.SetWriteSpeed(speed > 0 ? speed : -1, false); // -1 = drive maximum
-            result["speed"] = (int)fmt.CurrentWriteSpeed;
+            info["requestedSpeed"] = speed;
+            info["speed"] = (int)fmt.CurrentWriteSpeed;
+            result["speed"] = info["speed"];
 
             bool events = false;
             try
@@ -310,15 +363,27 @@ namespace Romix
             catch { }
             result["events"] = events;
 
+            step = "lock drive";
             rec.AcquireExclusiveAccess(true, "Romix");
             try
             {
                 rec.DisableMcn();
                 Emit(new Dictionary<string, object> { { "id", id }, { "event", "progress" }, { "phase", "prepare" } });
+                step = "prepare";
                 fmt.PrepareMedia();
+                step = "write";
                 fmt.WriteMedia(stream);
                 Emit(new Dictionary<string, object> { { "id", id }, { "event", "progress" }, { "phase", "finish" } });
-                fmt.ReleaseMedia();
+                step = "close";
+                try { fmt.ReleaseMedia(); }
+                catch (Exception ex)
+                {
+                    // Every sector was written; some drives close the disc themselves and then refuse the
+                    // separate "close" request as "not prepared". Report it, and let the read-back check decide.
+                    if (HResult(ex) != NotPrepared) throw;
+                    result["closeWarning"] = "0x" + HResult(ex).ToString("X8");
+                }
+                step = "done";
             }
             finally
             {
