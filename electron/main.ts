@@ -39,7 +39,7 @@ const TITLEBAR = {
 // Streams the finished disc audio to the preview player. Must be registered before "ready".
 protocol.registerSchemesAsPrivileged([
   { scheme: "romix-audio", privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
-  { scheme: "romix-cover", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: "romix-cover", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
 
 let win: BrowserWindow | null = null;
@@ -297,7 +297,7 @@ async function selfTest() {
     log({ step: "inserts-pdf", bytes: pdf.length, pages: boxes, coversStored: insertTracks.filter((t) => t.coverHi).length, file: join(exportsDir, "selftest-inserts.pdf") });
     // Pictures of a few designs with real covers (single format, both pages): today's default, the ring,
     // and a customised one (dark colours, a grid of pictures behind the back card's tracklist, a strip on the label).
-    const custom = applyPreset({ ...defaultDesign(), labelRing: true, font: "serif" as const, band: "none" as const, titlePos: "top" as const }, "dark", insertTracks);
+    const custom = applyPreset({ ...defaultDesign(), labelRing: true, font: "serif" as const, titlePos: "top" as const }, "dark", insertTracks);
     custom.sections.front = { ...custom.sections.front!, layout: "big3", gap: 1.5, gapColor: "#111111" };
     custom.sections.back = { ...custom.sections.back!, layout: "grid6", wash: 0.6, accent: "#ff9f0a" };
     custom.sections.spine = { ...custom.sections.spine!, layout: "stack", count: 3, wash: 0.5 };

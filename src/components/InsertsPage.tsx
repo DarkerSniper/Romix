@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 import { CoverEditor } from "./CoverEditor";
 import type { Project, ProjectSummary, SavedTrack, ShelfEntry } from "../shared/api";
 import { bridge, isDesktop } from "../lib/bridge";
+import { titleBackdrop } from "../lib/backdrop";
 import { buildInsertsHtml, insertPages, listenUrl, mainArtist, PAPER, type InsertInput, type Paper } from "../lib/inserts";
 import {
   AUTO,
   FONT_LABEL,
   LAYOUT_LABEL,
+  PART,
   PRESET_LABEL,
   SECTION_LABEL,
+  TITLE_SIZE,
+  TITLE_STYLE_LABEL,
   applyPreset,
   copyLookToAll,
   defaultDesign,
@@ -26,6 +30,7 @@ import {
   textOnPictures,
   tileShape,
   tileSource,
+  titleSwitches,
   toHex,
   type FontId,
   type FrontMode,
@@ -36,6 +41,9 @@ import {
   type SectionId,
   type SectionLook,
   type Tile,
+  type TitleLook,
+  type TitlePart,
+  type TitleStyle,
 } from "../lib/insertDesign";
 
 export interface InsertSource {
@@ -65,6 +73,7 @@ const FRONTS: Array<{ id: FrontMode; label: string }> = [
   { id: "type", label: "Type only" },
 ];
 
+const INSIDE: SectionId[] = ["insideLeft", "insideRight"];
 const WAVE_BARS = 180;
 const PAPER_KEY = "romix.insertsPaper";
 const BASE_SWATCHES = ["#ffffff", "#f3ede1", "#e6e6e8", "#8e8e93", "#1c1c1e", "#000000"];
@@ -228,6 +237,16 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
     setLook({ tiles });
   };
 
+  // The title controls follow the part you're editing: the label has its own title, everything else means the front's.
+  const part: TitlePart = sec === "label" ? "label" : "front";
+  const t = design.titles[part];
+  const setTitle = (patch: Partial<TitleLook>) => update((d) => ({ ...d, titles: { ...d.titles, [part]: { ...d.titles[part], ...patch } } }));
+  const titleShown = part === "label" || design.titlePos !== "hidden";
+  const partLook = lookOf(design, part, tracks);
+  const bareHint = t.backing === AUTO && (t.style === "fade" || t.style === "shadow" || t.style === "outline") && partLook.layout === "none" && !(part === "front" && design.front === "ring");
+  const showTitles = (ids: SectionId[], show: boolean) =>
+    update((d) => ({ ...d, noTitle: show ? d.noTitle.filter((x) => !ids.includes(x)) : [...new Set([...d.noTitle, ...ids])] }));
+
   /* ---------- volume number: automatic = the disc's place on the Shelf ---------- */
   const autoVolume = useMemo(() => {
     const ordered = [...shelf].sort((a, b) => a.burnedAt - b.burnedAt);
@@ -246,6 +265,20 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [design.front, source.tracks]);
 
+  // How bright the pictures are behind each title, for the automatic colours.
+  const [backdrop, setBackdrop] = useState<InsertInput["backdrop"]>();
+  const backdropKey = JSON.stringify([design.front, design.titlePos, design.images, lookOf(design, "front", tracks), lookOf(design, "label", tracks), tracks.map((x) => [songKey(x), x.coverHi ?? x.cover.length])]);
+  useEffect(() => {
+    let live = true;
+    const wait = window.setTimeout(() => {
+      void Promise.all([titleBackdrop(design, "front", tracks), titleBackdrop(design, "label", tracks)]).then(([front, label]) => live && setBackdrop({ front, label }));
+    }, 80);
+    return () => {
+      live = false;
+      window.clearTimeout(wait);
+    };
+  }, [backdropKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const input: InsertInput = {
     title: design.title?.trim() || source.title,
     subtitle: design.subtitle?.trim() || undefined,
@@ -257,6 +290,7 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
     paper,
     dateLabel: new Date().toLocaleDateString(undefined, { month: "short", year: "numeric" }),
     waveform,
+    backdrop,
   };
   const key = JSON.stringify(input);
   const previewHtml = useMemo(() => buildInsertsHtml({ ...input, highlight: sec }), [key, sec]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -392,6 +426,15 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
       ))}
     </div>
   );
+  const range = (label: string, value: number, onChange: (v: number) => void, min: number, max: number, step = 0.05) => (
+    <label className="form-row">
+      <span className="form-label">{label}</span>
+      <span className="slider">
+        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} />
+        <span className="slider-value">{Math.round(value * 100)}%</span>
+      </span>
+    </label>
+  );
   const songColours = [...new Set(tracks.map((t) => toHex(t.color)).filter((c): c is string => Boolean(c)))].slice(0, 8);
   const colourRow = (value: string, onChange: (c: string) => void, label: string, auto?: boolean) => (
     <span className="swatches" role="group" aria-label={label}>
@@ -403,7 +446,7 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
       {(auto ? [] : [...BASE_SWATCHES, ...songColours.filter((c) => !BASE_SWATCHES.includes(c))]).map((c) => (
         <button key={c} className={`swatch ${value === c ? "is-active" : ""}`} style={{ background: c }} onClick={() => onChange(c)} aria-label={c} title={c} />
       ))}
-      <input type="color" className={`swatch-custom ${auto && value !== AUTO ? "is-active" : ""}`} value={value === AUTO ? "#000000" : value} onChange={(e) => onChange(e.target.value)} aria-label={`Custom ${label.toLowerCase()}`} title="Any colour" />
+      <input type="color" className={`swatch-custom ${auto && value && value !== AUTO ? "is-active" : ""}`} value={!value || value === AUTO ? "#000000" : value} onChange={(e) => onChange(e.target.value)} aria-label={`Custom ${label.toLowerCase()}`} title="Any colour" />
     </span>
   );
 
@@ -669,7 +712,105 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
           </div>
         </div>
 
-        <h2 className="settings-heading">Type</h2>
+        <h2 className="settings-heading">Title</h2>
+        <div className="form">
+          <div className="form-row">
+            <span className="form-label">Title on</span>
+            {seg(part, (v) => setSection(v), [["front", "Front cover"], ["label", "Disc label"]], "Which title")}
+          </div>
+          {part === "front" && (
+            <div className="form-row">
+              <span className="form-label">Position</span>
+              {seg(design.titlePos, (v) => set("titlePos", v), [["top", "Top"], ["center", "Centre"], ["bottom", "Bottom"], ["hidden", "Hidden"]], "Front title position")}
+            </div>
+          )}
+          {titleShown && (
+            <>
+              {part === "front" && (
+                <div className="form-row">
+                  <span className="form-label">Align</span>
+                  {seg(t.align, (v) => setTitle({ align: v }), [["left", "Left"], ["center", "Centre"], ["right", "Right"]], "Title alignment")}
+                </div>
+              )}
+              <div className="form-row">
+                <span className="form-label">
+                  Style
+                  {bareHint && <span className="design-hint">Shows over pictures, or with a colour</span>}
+                </span>
+                <select value={t.style} onChange={(e) => setTitle({ style: e.target.value as TitleStyle })} aria-label="Title style">
+                  {(Object.keys(TITLE_STYLE_LABEL) as TitleStyle[]).map((s) => (
+                    <option key={s} value={s}>
+                      {TITLE_STYLE_LABEL[s]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {t.style !== "plain" && (
+                <>
+                  <div className="form-row">
+                    <span className="form-label">Behind the title</span>
+                    {colourRow(t.backing, (c) => setTitle({ backing: c }), "Colour behind the title", true)}
+                  </div>
+                  {range("Strength", t.strength, (v) => setTitle({ strength: v }), 0.1, 1)}
+                </>
+              )}
+              <div className="form-row">
+                <span className="form-label">Title colour</span>
+                <span className="swatches">
+                  <button className={`swatch-auto ${t.color === PART ? "is-active" : ""}`} aria-pressed={t.color === PART} onClick={() => setTitle({ color: PART })} title={`The ${SECTION_LABEL[part].toLowerCase()}'s own text colour`}>
+                    Same as text
+                  </button>
+                  {colourRow(t.color === PART ? "" : t.color, (c) => setTitle({ color: c }), "Title colour", true)}
+                </span>
+              </div>
+              {range("Title size", t.size, (v) => setTitle({ size: v }), ...TITLE_SIZE[part])}
+              {toggle("Show the subtitle", t.subtitle, (v) => setTitle({ subtitle: v }))}
+              {t.subtitle && range("Subtitle size", t.subSize, (v) => setTitle({ subSize: v }), ...TITLE_SIZE[part])}
+              <div className="form-row">
+                <span className="form-label">Title font</span>
+                <select value={t.font} onChange={(e) => setTitle({ font: e.target.value as TitleLook["font"] })} aria-label="Title font">
+                  <option value="same">Same as the rest</option>
+                  {(Object.keys(FONT_LABEL) as FontId[]).map((f) => (
+                    <option key={f} value={f}>
+                      {FONT_LABEL[f]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-row">
+                <span className="form-label">Weight</span>
+                {seg(t.weight, (v) => setTitle({ weight: v }), [["regular", "Regular"], ["bold", "Bold"], ["black", "Heavy"]], "Title weight")}
+              </div>
+              {range("Letter spacing", t.spacing, (v) => setTitle({ spacing: v }), -0.05, 0.4, 0.01)}
+              {toggle("All capitals", t.caps, (v) => setTitle({ caps: v }))}
+              <div className="form-row">
+                <span className="form-label" />
+                <button
+                  className="link-btn"
+                  onClick={() =>
+                    update((d) => {
+                      const to = part === "front" ? "label" : "front";
+                      const { size, subSize, align } = d.titles[to];
+                      return { ...d, titles: { ...d.titles, [to]: { ...d.titles[part], size, subSize, align } } };
+                    })
+                  }
+                >
+                  Use this style on the {part === "front" ? "disc label" : "front cover"} too
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <h2 className="settings-heading">Titles on the other parts</h2>
+        <div className="form">
+          {design.format === "booklet" && toggle("No titles inside the booklet", INSIDE.every((id) => design.noTitle.includes(id)), (v) => showTitles(INSIDE, !v), "Takes the title off both inside pages. Pictures, tracklist and dedication stay.")}
+          {titleSwitches(design.format).map((id) => (
+            <Fragment key={id}>{toggle(id === "insideRight" ? "Inside right (“Tracklist”)" : SECTION_LABEL[id], !design.noTitle.includes(id), (v) => showTitles([id], v))}</Fragment>
+          ))}
+        </div>
+
+        <h2 className="settings-heading">Text</h2>
         <div className="form">
           <div className="form-row">
             <span className="form-label">Font</span>
@@ -681,25 +822,6 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
               ))}
             </select>
           </div>
-          <div className="form-row">
-            <span className="form-label">Front title</span>
-            {seg(design.titlePos, (v) => set("titlePos", v), [["bottom", "Bottom"], ["top", "Top"], ["center", "Centre"], ["hidden", "Hidden"]], "Front title position")}
-          </div>
-          <div className="form-row">
-            <span className="form-label">
-              Title band
-              <span className="design-hint">Behind the title on the front and label</span>
-            </span>
-            {seg(design.band, (v) => set("band", v), [["dark", "Dark"], ["light", "Light"], ["none", "None"]], "Title band")}
-          </div>
-          <div className="form-row">
-            <span className="form-label">Title size</span>
-            {seg(design.titleSize, (v) => set("titleSize", v), [["s", "Small"], ["m", "Medium"], ["l", "Large"]], "Title size")}
-          </div>
-        </div>
-
-        <h2 className="settings-heading">Text</h2>
-        <div className="form">
           <label className="form-row">
             <span className="form-label">Title</span>
             <input className="form-input" value={design.title ?? ""} placeholder={source.title} onChange={(e) => set("title", e.target.value || undefined)} />

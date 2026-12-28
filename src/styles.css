@@ -328,6 +328,7 @@ select:disabled { opacity: 0.5; }
 .tile-choice.is-active { box-shadow: 0 0 0 1.5px var(--window), 0 0 0 3px var(--accent); }
 .tile-empty { display: block; width: 100%; height: 100%; background: #2a2a2c; }
 .tile-actions { display: flex; gap: 14px; margin-top: 8px; }
+.slider-value { min-width: 34px; text-align: right; }
 .wash-slider span { font-size: 11px; }
 .wash-slider input { width: 90px; }
 .cover-thumb { width: 28px; height: 28px; border-radius: 4px; object-fit: cover; box-shadow: 0 0 0 0.5px var(--separator-strong); }

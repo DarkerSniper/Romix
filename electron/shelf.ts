@@ -3,14 +3,14 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { BurnRequest, ShelfEntry, VerifyReport } from "../src/shared/api";
 import { paths } from "./paths";
-import { localImageUrl, sanitizeDesign, songKey } from "../src/lib/insertDesign";
+import { defaultDesign, localImageUrl, sanitizeDesign, savedDesign, songKey } from "../src/lib/insertDesign";
 
 /** History of burned discs, kept in <app folder>/data/shelf.json. */
 const file = () => join(paths.root, "shelf.json");
 
 export async function listShelf(): Promise<ShelfEntry[]> {
   try {
-    return (JSON.parse(await readFile(file(), "utf8")) as ShelfEntry[]).sort((a, b) => b.burnedAt - a.burnedAt);
+    return (JSON.parse(await readFile(file(), "utf8")) as ShelfEntry[]).map((e) => ({ ...e, inserts: savedDesign(e.inserts) })).sort((a, b) => b.burnedAt - a.burnedAt);
   } catch {
     return [];
   }
@@ -29,7 +29,7 @@ export async function recordBurn(req: BurnRequest, verify: VerifyReport | undefi
   const signature = JSON.stringify([req.record.title, req.keys, req.options, req.trims ?? {}]);
   const verified: ShelfEntry["verified"] = !verify ? "skipped" : verify.tracks.every((t) => t.ok) ? "ok" : "issues";
   const recent = list.find((e) => e.signature === signature && Date.now() - e.burnedAt < 6 * 3600_000);
-  const inserts = req.record.inserts ? sanitizeDesign(req.record.inserts, localImageUrl, req.record.tracks.map(songKey)) : undefined;
+  const inserts = req.record.inserts ? sanitizeDesign(req.record.inserts, localImageUrl, req.record.tracks.map(songKey)) : defaultDesign();
   if (recent) {
     recent.copies += 1;
     recent.burnedAt = Date.now();

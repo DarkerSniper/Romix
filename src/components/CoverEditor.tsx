@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 
 import { motion } from "framer-motion";
 import { RotateCw } from "lucide-react";
 import { DEFAULT_CROP, type CoverCrop } from "../lib/insertDesign";
+import { loadReadable } from "../lib/backdrop";
 
 export type { CoverCrop };
 export { DEFAULT_CROP };
@@ -63,9 +64,11 @@ export function CoverEditor({ src, initial, aspect = 1, widthMm = 120, round = f
   const viewH = aspect >= 1 ? Math.max(24, VIEW / aspect) : VIEW;
 
   useEffect(() => {
-    const i = new Image();
-    i.onload = () => setImg(i);
-    i.src = src;
+    let live = true;
+    void loadReadable(src).then((i) => live && setImg(i), () => {});
+    return () => {
+      live = false;
+    };
   }, [src]);
 
   useEffect(() => {

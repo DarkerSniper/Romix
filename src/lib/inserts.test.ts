@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PAPER, SIZES, buildInsertsHtml, insertPages, listenUrl, mainArtist, qrSvg, volumeLabel, type InsertInput } from "./inserts";
-import { defaultDesign, defaultLook, songKey, type InsertDesign } from "./insertDesign";
+import { defaultDesign, defaultLook, savedDesign, songKey, type InsertDesign, type TitleLook } from "./insertDesign";
 
 const tracks = Array.from({ length: 12 }, (_, i) => ({
   title: `Song ${i + 1}`,
@@ -145,7 +145,62 @@ describe("custom looks", () => {
     expect(html({}, { font: "serif" })).toContain("font-family: Georgia");
     expect(front(html({}, { titlePos: "top" }))).toContain('class="band top"');
     expect(front(html({}, { titlePos: "hidden" }))).not.toContain('class="band');
-    expect(front(html({}, { band: "light" }))).toContain("background:rgba(255,255,255,.8)");
+  });
+
+  const titled = (part: "front" | "label", patch: Partial<TitleLook>): Partial<InsertDesign> => ({ titles: { ...baseDesign.titles, [part]: { ...baseDesign.titles[part], ...patch } } });
+
+  it("each title style draws its own backing", () => {
+    const f = (patch: Partial<TitleLook>) => front(html({}, titled("front", patch)));
+    expect(f({})).toContain("linear-gradient(to top,rgba(0,0,0,0.8) 0%");
+    expect(f({ style: "shadow" })).toContain("text-shadow:");
+    expect(f({ style: "outline" })).toContain("-webkit-text-stroke:");
+    expect(f({ style: "box", backing: "#ff8800", strength: 1 })).toContain('class="tt box" style="color:#111111');
+    expect(f({ style: "band", backing: "#102030", strength: 0.5 })).toContain("background:rgba(16,32,48,0.5)");
+    expect(f({ style: "plain" })).not.toMatch(/gradient|text-shadow|text-stroke|rgba/);
+  });
+
+  it("automatic colours follow how bright the pictures are", () => {
+    expect(front(html({ backdrop: { front: 0.9 } }))).toMatch(/rgba\(255,255,255,0\.8\)[\s\S]*color:#111111/);
+    expect(front(html({ backdrop: { front: 0.2 } }))).toMatch(/rgba\(0,0,0,0\.8\)[\s\S]*color:#ffffff/);
+    expect(front(html({ backdrop: { front: 0.9 } }, titled("front", { style: "plain" })))).toContain("color:#111111");
+  });
+
+  it("no fade on a plain background unless it has a colour", () => {
+    expect(front(html({}, { front: "type" }))).not.toContain("gradient");
+    expect(front(html({}, { front: "type", ...titled("front", { backing: "#ff0000" }) }))).toContain("gradient");
+  });
+
+  it("lettering: align, size, weight, spacing, capitals, font, no subtitle", () => {
+    const h = front(html({}, titled("front", { align: "right", size: 1.5, weight: "black", spacing: 0.1, caps: true, font: "serif", subtitle: false })));
+    for (const x of ["text-align:right", "font-size:15mm", "font-weight:900", "letter-spacing:0.080em", "text-transform:uppercase", "Georgia"]) expect(h).toContain(x);
+    expect(h).not.toContain("tt-sub");
+    expect(front(html({ volume: 3 }, titled("front", { subtitle: false })))).toContain("Vol. 03"); // the volume stays
+  });
+
+  it("a very long title shrinks to stay on the cover", () => {
+    const size = (h: string) => Number(/class="tt-title" style="font-size:([\d.]+)mm/.exec(h)![1]);
+    expect(size(front(html({ title: "word ".repeat(60) }, titled("front", { size: 2.5 }))))).toBeLessThan(9);
+    expect(size(front(html({ title: "x".repeat(60) })))).toBeLessThan(4);
+  });
+
+  it("titles can be taken off each part, and only the title goes", () => {
+    const all = html({ dedication: undefined }, { format: "booklet", noTitle: ["insideLeft", "insideRight", "bookletBack", "back", "label"] });
+    const body = all.slice(all.indexOf("<body>"));
+    expect(body.match(/Road Trip/g)?.length).toBe(3); // front cover and the two spines
+    expect(body).not.toContain("Tracklist");
+    expect(body).toContain('<ol class="roomy">');
+    expect(html({ dedication: "For Mom" }, { format: "booklet", noTitle: ["insideLeft"] })).toContain("For Mom");
+  });
+
+  it("a disc saved before 0.8 prints its title as it did", () => {
+    const { titles: _t, noTitle: _n, ...rest } = baseDesign;
+    const old = (x: object) => front(html({}, savedDesign({ ...rest, ...x } as unknown as InsertDesign)));
+    const dark = old({ band: "dark", titleSize: "m" });
+    for (const x of ["background:rgba(0,0,0,0.62)", "color:#ffffff", "font-size:6mm", "font-size:3.4mm", "letter-spacing:-0.020em"]) expect(dark).toContain(x);
+    expect(old({ band: "light", titleSize: "l" })).toContain("font-size:7.8mm");
+    const type = old({ band: "dark", titleSize: "s", front: "type" });
+    expect(type).toContain("font-size:10.4mm");
+    expect(type).not.toContain("rgba(");
   });
 
   it("the preview outlines the part you're editing, the print doesn't", () => {

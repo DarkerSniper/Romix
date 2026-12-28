@@ -1,12 +1,16 @@
 import qrcode from "qrcode-generator";
 import { formatDiscTime, formatTime } from "./cd";
 import {
+  AUTO,
   FONT_STACK,
+  PART,
   STRIP_SHARE,
   accentFor,
   inkFor,
   layoutRects,
   lookOf,
+  luminance,
+  readableOn,
   sectionBox,
   tileShape,
   tileSource,
@@ -14,6 +18,7 @@ import {
   type InsertDesign,
   type SectionId,
   type SectionLook,
+  type TitlePart,
 } from "./insertDesign";
 
 /**
@@ -66,6 +71,8 @@ export interface InsertInput {
   dateLabel?: string;
   /** Whole-disc loudness envelope (0–1) for the waveform style. */
   waveform?: number[];
+  /** How bright the pictures are behind each title (0 black – 1 white), for automatic colours. */
+  backdrop?: Partial<Record<TitlePart, number>>;
   /** Outlines one section (on-screen preview only). */
   highlight?: SectionId;
 }
@@ -168,6 +175,69 @@ function stripPad(id: SectionId, input: InsertInput, topBleed: number): string {
 
 const hl = (input: InsertInput, ...ids: SectionId[]) => (input.highlight && ids.includes(input.highlight) ? " hl" : "");
 
+/* ---------- titles ---------- */
+
+const rgba = (hex: string, a: number) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${+a.toFixed(3)})`;
+};
+const mm = (v: number) => +v.toFixed(2);
+
+/** The largest size up to `fs` (mm) at which the text stays inside w × h mm. */
+function fitText(text: string, fs: number, w: number, h: number, em: number): number {
+  const longest = Math.max(1, ...text.split(/\s+/).map((x) => x.length));
+  const fits = (s: number) => longest * em * s <= w && Math.ceil((text.length * em * s) / w) * s * 1.1 <= h;
+  let s = fs;
+  while (s > 2.5 && !fits(s)) s *= 0.96;
+  return s;
+}
+
+/** Everything a part's title look decides: colours, sizes, and what sits behind the text. */
+function titleLook(part: TitlePart, input: InsertInput, base: { title: number; sub: number; tight: number; w: number; h: number }) {
+  const d = input.design;
+  const t = d.titles[part];
+  const look = lookOf(d, part, input.tracks);
+  const ring = part === "front" && d.front === "ring";
+  const onPictures = ring || (look.layout !== "none" && (look.layout !== "strip" || d.titlePos === "top"));
+  const light = onPictures ? input.backdrop?.[part] : luminance(look.bg);
+  // On a plain background nothing is needed behind the text unless you chose a colour for it.
+  const style = !onPictures && t.backing === AUTO && (t.style === "fade" || t.style === "shadow" || t.style === "outline") ? "plain" : t.style;
+  const back = t.backing !== AUTO ? t.backing : (light ?? 0) > 0.72 ? "#ffffff" : "#000000";
+  const ink = t.color === PART ? "var(--ink)" : t.color !== AUTO ? t.color : style !== "plain" ? readableOn(back) : onPictures && light !== undefined ? (light > 0.6 ? "#111111" : "#ffffff") : "var(--ink)";
+  const s = t.strength;
+  const font = t.font === "same" ? d.font : t.font;
+  const em = { sans: 0.54, serif: 0.52, mono: 0.55, condensed: 0.42 }[font] + (t.weight === "black" ? 0.06 : 0) + (t.caps ? 0.12 : 0) + t.spacing;
+  let size = base.title * t.size;
+  const text = input.title;
+  // The label's title is one line: it gives up extra size first, then ends in "…".
+  size = part === "label" ? Math.min(size, Math.max(base.title, base.w / Math.max(1, text.length * em))) : fitText(text, size, base.w, base.h, em);
+  const fx =
+    style === "shadow"
+      ? `text-shadow:0 0 0.5mm ${rgba(back, s)},0 0 1.2mm ${rgba(back, s)},0 0.3mm 2.5mm ${rgba(back, s)},0 0 5mm ${rgba(back, s)};`
+      : style === "outline"
+        ? `-webkit-text-stroke:${(0.08 + 0.2 * s).toFixed(3)}em ${back};paint-order:stroke fill;stroke-linejoin:round;`
+        : "";
+  const fill = style === "band" || style === "box" ? `background:${rgba(back, s)};` : "";
+  const fade = (dir: string, stops: Array<[number, number]>) => `linear-gradient(${dir},${stops.map(([a, at]) => `${rgba(back, s * a)} ${at}%`).join(",")})`;
+  const type = `font-family:${FONT_STACK[font].replace(/"/g, "'")};font-stretch:${font === "condensed" ? "condensed" : "normal"};`;
+  const weight = { regular: 400, bold: 700, black: 900 }[t.weight];
+  return {
+    t,
+    style,
+    fill,
+    fade,
+    /** For the element holding the title and subtitle. */
+    text: `color:${ink};${type}${fx}`,
+    title: `font-size:${mm(size)}mm;font-weight:${weight};letter-spacing:${(base.tight + t.spacing).toFixed(3)}em;${t.caps ? "text-transform:uppercase;" : ""}`,
+    sub: `font-size:${mm(Math.min(base.sub * t.subSize, base.w / 8))}mm;${fx ? "opacity:1;" : ""}`,
+  };
+}
+
+const FADE_IN: Array<[number, number]> = [[1, 0], [0.88, 38], [0.52, 66], [0.16, 88], [0, 100]];
+const FADE_BOTH: Array<[number, number]> = [[0, 0], [0.2, 10], [0.75, 28], [1, 45], [1, 55], [0.75, 72], [0.2, 90], [0, 100]];
+
+const showsTitle = (d: InsertDesign, id: SectionId) => !d.noTitle.includes(id);
+
 /* ---------- front designs (120 × 120 trim; art fills the bleed) ---------- */
 
 const R = 56, RI = 17, C = 60;
@@ -222,23 +292,34 @@ function frontArt(input: InsertInput, sides: Sides): string {
   const vol = esc(volumeLabel(input.volume));
   const bg = layer("front", input, sides);
   const pos = d.titlePos;
+  const plainFront = d.front === "type" || d.front === "wave";
+  const wave = d.front === "wave" && Boolean(input.waveform?.length);
+  const look = titleLook("front", input, plainFront ? { title: wave ? 8 : 13, sub: 4.2, tight: -0.03, w: wave ? 104 : 100, h: wave ? 24 : 70 } : { title: 10, sub: 4.2, tight: -0.02, w: 110, h: 70 });
+  /** The title block; `edge` is how far it sits from the cover's cut edges [top, right, bottom, left]. */
+  const block = (extra: string, edge: Sides) => {
+    const subs = [look.t.subtitle ? sub : "", extra].filter(Boolean).join(" · ");
+    const reach = 24;
+    const [up, right, down, left] = edge.map((v, i) => v + sides[i]);
+    const at = pos === "top" ? `${-up}mm ${-right}mm -${reach}mm ${-left}mm` : pos === "center" ? `-${reach}mm ${-right}mm -${reach}mm ${-left}mm` : `-${reach}mm ${-right}mm ${-down}mm ${-left}mm`;
+    const shade = look.style === "fade" ? `<i class="shade" style="inset:${at};background:${pos === "center" ? look.fade("to bottom", FADE_BOTH) : look.fade(pos === "top" ? "to bottom" : "to top", FADE_IN)}"></i>` : "";
+    const strip = look.style === "band" && plainFront ? `<i class="shade" style="inset:-4mm ${-right}mm -4mm ${-left}mm;${look.fill}"></i>` : "";
+    return `${shade}${strip}<div class="tt${look.style === "box" ? " box" : ""}" style="${look.text}${look.style === "box" ? look.fill : ""}"><div class="tt-title" style="${look.title}">${title}</div>${subs ? `<div class="tt-sub" style="${look.sub}">${subs}</div>` : ""}</div>`;
+  };
 
   if (d.front === "type" || (d.front === "wave" && !input.waveform?.length)) {
     const place = pos === "top" ? "flex-start" : pos === "center" ? "center" : "flex-end";
     const top = pos === "top" && vol ? "padding-top:17mm;" : "";
-    return `${bg}<div class="type" style="justify-content:${place};${top}${stripPad("front", input, B)}">${vol ? `<div class="type-vol">${vol}</div>` : ""}${pos === "hidden" ? "" : `<div class="type-title">${title}</div><div class="type-sub">${sub}</div>`}</div>`;
+    return `${bg}<div class="type" style="justify-content:${place};${top}${stripPad("front", input, B)}">${vol ? `<div class="type-vol">${vol}</div>` : ""}${pos === "hidden" ? "" : `<div class="tb" style="text-align:${look.t.align}">${block("", [pos === "top" && vol ? 17 : 10, 10, 10, 10])}</div>`}</div>`;
   }
   if (d.front === "wave") {
-    const text = pos === "hidden" ? "" : `<div class="wave-text${pos === "top" ? " top" : ""}"><div class="type-title small">${title}</div><div class="type-sub">${sub}</div></div>`;
+    const text = pos === "hidden" ? "" : `<div class="wave-text${pos === "top" ? " top" : ""}" style="text-align:${look.t.align}">${block("", [8, 8, 8, 8])}</div>`;
     return `${bg}${waveArt(input.waveform!)}${text}${vol ? `<div class="corner-vol">${vol}</div>` : ""}`;
   }
 
-  // A title band: dark, light, or text alone in the section's colour.
-  const bandStyle = d.band === "dark" ? "background:rgba(0,0,0,.62);color:#fff" : d.band === "light" ? "background:rgba(255,255,255,.8);color:#111" : "color:var(--ink)";
   const band =
     pos === "hidden"
       ? ""
-      : `<div class="band ${pos}" style="left:-${sides[3]}mm;right:-${sides[1]}mm;padding-left:${SIZES.safe + sides[3]}mm;padding-right:${SIZES.safe + sides[1]}mm;${bandStyle}"><div class="band-title">${title}</div><div class="band-sub">${sub}${vol ? ` · ${vol}` : ""}</div></div>`;
+      : `<div class="band ${pos}" style="left:-${sides[3]}mm;right:-${sides[1]}mm;padding-left:${SIZES.safe + sides[3]}mm;padding-right:${SIZES.safe + sides[1]}mm;text-align:${look.t.align};${look.style === "band" ? look.fill : ""}">${block(vol, [-sides[0], -sides[1], -sides[2], -sides[3]])}</div>`;
 
   if (d.front === "ring") {
     const c = d.ringCentre;
@@ -274,7 +355,7 @@ function backCard(input: InsertInput): string {
     <div class="back-main inked${hl(input, "back")}" style="${vars(backLook)};${stripPad("back", input, B)}">
       ${layer("back", input, [B, 0, B, 0])}
       ${d.colorStrip ? strip(input.tracks, false) : ""}
-      <div class="back-title">${title}</div><div class="back-sub">${sub}</div>
+      ${showsTitle(d, "back") ? `<div class="back-title">${title}</div><div class="back-sub">${sub}</div>` : ""}
       <ol>${trackRows(input.tracks)}</ol>
       ${dedication}
       <div class="back-foot">
@@ -306,13 +387,18 @@ function labelPiece(input: InsertInput): string {
     // Path starts at the bottom and runs clockwise, so 50 % along it is the top of the disc.
     ring = `<svg class="label-ring" viewBox="0 0 ${dia} ${dia}"><circle cx="${dia / 2}" cy="${dia / 2}" r="${r + 0.6}" fill="none" stroke="rgba(0,0,0,.62)" stroke-width="${fs + 2}"/><path id="ringpath" d="M ${dia / 2} ${dia / 2 + r} a ${r} ${r} 0 1 1 0 -${2 * r} a ${r} ${r} 0 1 1 0 ${2 * r}" fill="none"/><text font-size="${fs.toFixed(2)}" fill="#fff" letter-spacing="0.1"><textPath href="#ringpath" startOffset="50%" text-anchor="middle"${fit}>${text}</textPath></text></svg>`;
   }
-  const band = d.band === "dark" ? "background:rgba(0,0,0,.62);color:#fff" : d.band === "light" ? "background:rgba(255,255,255,.8);color:#111" : "color:var(--ink)";
+  const look = titleLook("label", input, { title: 5, sub: 2.8, tight: -0.02, w: 74, h: 12 });
+  const titled = showsTitle(d, "label");
+  const band = look.style === "band" ? look.fill : "";
+  const box = look.style === "box" ? look.fill : "";
+  const shade = look.style === "fade" ? `${titled ? `<i class="shade" style="inset:0 0 auto;height:44mm;background:${look.fade("to bottom", FADE_IN)}"></i>` : ""}<i class="shade" style="inset:auto 0 0;height:36mm;background:${look.fade("to top", FADE_IN)}"></i>` : "";
   return `
     ${layer("label", input, [0, 0, 0, 0])}
+    ${shade}
     ${ring}
-    <div class="lt" style="${band}"><b>${title}</b><span>${sub}</span></div>
+    ${titled ? `<div class="lt" style="${band}"><div class="tt${box ? " box" : ""}" style="${look.text}${box}"><b style="${look.title}">${title}</b>${look.t.subtitle ? `<span style="${look.sub}">${sub}</span>` : ""}</div></div>` : ""}
     <div class="hole" style="width:${hole}mm;height:${hole}mm;margin:-${hole / 2}mm 0 0 -${hole / 2}mm"></div>
-    <div class="lb" style="${band}">${input.tracks.length} tracks · ${formatDiscTime(total)}${vol ? ` · ${vol}` : ""}${input.dateLabel ? ` · ${esc(input.dateLabel)}` : ""}</div>`.replace(/\n\s*/g, "");
+    <div class="lb" style="${band}"><div class="tt${box ? " box" : ""}" style="${look.text}${box}">${input.tracks.length} tracks · ${formatDiscTime(total)}${vol ? ` · ${vol}` : ""}${input.dateLabel ? ` · ${esc(input.dateLabel)}` : ""}</div></div>`.replace(/\n\s*/g, "");
 }
 
 function bookletOutsideLeft(input: InsertInput): string {
@@ -321,7 +407,7 @@ function bookletOutsideLeft(input: InsertInput): string {
   return `<div class="panel-inner" style="${stripPad("bookletBack", input, B)}">
     ${input.design.colorStrip ? strip(input.tracks, true) : ""}
     <div class="panel-center">
-      <div class="back-title">${esc(input.title)}</div>
+      ${showsTitle(input.design, "bookletBack") ? `<div class="back-title">${esc(input.title)}</div>` : ""}
       <div class="back-sub">${input.tracks.length} tracks · ${formatDiscTime(total)}${volumeLabel(input.volume) ? ` · ${esc(volumeLabel(input.volume))}` : ""}</div>
       ${url ? `<div class="qr-big">${qrSvg(url, 26)}<span class="qr-cap">Scan to listen</span></div>` : ""}
     </div></div>`.replace(/\n\s*/g, "");
@@ -332,8 +418,10 @@ function bookletInside(input: InsertInput): { left: string; right: string } {
   const pad = stripPad("insideLeft", input, B);
   const left = input.dedication?.trim()
     ? `<div class="panel-inner center" style="${pad}"><p class="dedication big">${esc(input.dedication.trim())}</p></div>`
-    : `<div class="panel-inner center" style="${pad}"><div class="type-title small">${esc(input.title)}</div><div class="back-sub">${sub}</div></div>`;
-  const right = `<div class="panel-inner" style="${stripPad("insideRight", input, B)}"><div class="back-title">Tracklist</div><ol class="roomy">${trackRows(input.tracks)}</ol></div>`;
+    : !showsTitle(input.design, "insideLeft")
+      ? ""
+      : `<div class="panel-inner center" style="${pad}"><div class="panel-title">${esc(input.title)}</div><div class="back-sub">${sub}</div></div>`;
+  const right = `<div class="panel-inner" style="${stripPad("insideRight", input, B)}">${showsTitle(input.design, "insideRight") ? `<div class="back-title">Tracklist</div>` : ""}<ol class="roomy">${trackRows(input.tracks)}</ol></div>`;
   return { left, right };
 }
 
@@ -366,8 +454,7 @@ export function buildInsertsHtml(input: InsertInput): string {
     `<div class="piece ${cls}" style="left:${x}mm;top:${y}mm;width:${w}mm;height:${h}mm;${style}">${body}</div>`;
   const caption = (x: number, y: number, text: string) => `<div class="caption" style="left:${x}mm;top:${y}mm">${text}</div>`;
   const look = (id: SectionId) => lookOf(d, id, input.tracks);
-  const ts = { s: 0.8, m: 1, l: 1.3 }[d.titleSize];
-  const frontStyle = `${vars(look("front"))};--ts:${ts}`;
+  const frontStyle = vars(look("front"));
   const labelHtml = (x: number, y: number) => piece(`label inked${hl(input, "label")}`, x, y, label.d, label.d, labelPiece(input), vars(look("label")));
 
   // Captions sit clear of the crop marks: page headings at the very top, or offset to the right of corner marks.
@@ -439,19 +526,22 @@ html, body { background: #fff; color: #111; font-family: ${FONT_STACK[d.font]}; 
 .layer .tile { overflow: hidden; background: #2a2a2c }
 .layer .tile img { width: 100%; height: 100%; object-fit: cover; display: block }
 .hl { outline: 0.7mm solid #0a84ff; outline-offset: -0.35mm; z-index: 2 }
-.band { position: absolute; padding-top: 5mm; padding-bottom: 5mm }
+.shade { position: absolute; z-index: -1 }
+.tt { position: relative; overflow-wrap: anywhere }
+.tt-title { line-height: 1.1 } .tt-sub { opacity: .82; margin-top: 1mm }
+.tt.box { display: inline-block; padding: 2.6mm 3.4mm 2.8mm; max-width: 100% }
+.type .tt-title, .wave-text .tt-title { line-height: 1 } .type .tt-sub, .wave-text .tt-sub { opacity: .75; margin-top: 2.5mm }
+.tb { position: relative; isolation: isolate }
+.panel-title { font-size: 8mm; font-weight: 700; letter-spacing: -0.03em; line-height: 1 }
+.band { position: absolute; isolation: isolate; padding-top: 5mm; padding-bottom: 5mm }
 .band.bottom { bottom: -${bleed}mm; padding-bottom: ${5 + bleed}mm }
 .band.top { top: -${bleed}mm; padding-top: ${5 + bleed}mm }
 .band.center { top: 50%; transform: translateY(-50%) }
-.band-title { font-size: calc(6mm * var(--ts, 1)); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1 }
-.band-sub { font-size: calc(3.4mm * var(--ts, 1)); opacity: .82; margin-top: 1mm }
 .type { position: absolute; inset: 0; padding: 10mm; display: flex; flex-direction: column; justify-content: flex-end }
-.type-title { font-size: calc(13mm * var(--ts, 1)); font-weight: 700; letter-spacing: -0.03em; line-height: 1 } .type-title.small { font-size: calc(8mm * var(--ts, 1)) }
-.type-sub { font-size: calc(4.2mm * var(--ts, 1)); margin-top: 2.5mm; opacity: .75 }
 .type-vol, .corner-vol { font-size: 3.2mm; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; opacity: .8 }
 .type-vol { position: absolute; top: 10mm; left: 10mm } .corner-vol { position: absolute; right: ${SIZES.safe + 2}mm; top: ${SIZES.safe + 2}mm }
 .wave { position: absolute; inset: 0; width: 100%; height: 100% }
-.wave-text { position: absolute; left: ${SIZES.safe + 3}mm; right: ${SIZES.safe + 3}mm; bottom: ${SIZES.safe + 3}mm } .wave-text.top { bottom: auto; top: ${SIZES.safe + 3}mm }
+.wave-text { position: absolute; isolation: isolate; left: ${SIZES.safe + 3}mm; right: ${SIZES.safe + 3}mm; bottom: ${SIZES.safe + 3}mm } .wave-text.top { bottom: auto; top: ${SIZES.safe + 3}mm }
 .ring-wrap { position: absolute; inset: 0 } .ring { width: 100%; height: 100% }
 .back { display: grid; grid-template-columns: ${back.spine}mm 1fr ${back.spine}mm }
 .spine { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; border-left: 0.1mm solid var(--line); border-right: 0.1mm solid var(--line) }
@@ -477,8 +567,9 @@ li .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .label .label-ring { position: absolute; inset: 0; width: 100%; height: 100% }
 .label .hole { position: absolute; left: 50%; top: 50%; border-radius: 50%; background: #fff; border: 0.15mm solid #ccc }
 .label .lt { position: absolute; left: 0; right: 0; top: 13mm; padding: 2.6mm 22mm 2.8mm; text-align: center }
-.label .lt b { display: block; font-size: 5mm; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.label .lt span { display: block; font-size: 2.8mm; opacity: .85; margin-top: 0.6mm }
+.label .lt b { display: block; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.label .lt span { display: block; opacity: .85; margin-top: 0.6mm }
+.label .tt.box { padding: 1.2mm 3mm 1.4mm }
 .label .lb { position: absolute; left: 0; right: 0; bottom: 15mm; padding: 1.8mm 24mm; text-align: center; font-size: 2.6mm }
 .booklet { display: grid; grid-template-columns: 1fr 1fr }
 .panel { position: relative; isolation: isolate }

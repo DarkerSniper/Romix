@@ -5,6 +5,7 @@ import {
   copyLookToAll,
   defaultDesign,
   defaultLook,
+  defaultTitle,
   designImages,
   inkFor,
   layoutRects,
@@ -12,6 +13,7 @@ import {
   localImageUrl,
   remapDesign,
   sanitizeDesign,
+  savedDesign,
   songKey,
   tileShape,
   toHex,
@@ -126,6 +128,18 @@ describe("saved designs are checked before use", () => {
     expect(d.sections.spine!.layout).toBe("none"); // grid9 doesn't fit a spine
     expect("hacker" in d.sections).toBe(false);
     expect(sanitizeDesign("nope", localImageUrl, keys)).toBeUndefined();
+  });
+
+  it("title settings: old ones carried over, odd ones refused", () => {
+    const old = sanitizeDesign({ front: "ring", band: "light", titleSize: "l" }, localImageUrl, keys)!;
+    expect(old.titles.front).toMatchObject({ style: "band", backing: "#ffffff" });
+    expect(old).not.toHaveProperty("band");
+    expect(savedDesign(undefined).titles.front.style).toBe("band"); // saved before designs existed
+    expect(defaultDesign().titles.front.style).toBe("fade");
+    const bad = sanitizeDesign({ titles: { front: { style: "x", backing: "url(evil)", color: "red;}", size: 99, spacing: "1em", weight: 1 }, label: 5 }, noTitle: ["back", "front", "nope"] }, localImageUrl, keys)!;
+    expect(bad.titles.front).toEqual({ ...defaultTitle("front"), size: 2.5 });
+    expect(bad.titles.label).toEqual(defaultTitle("label"));
+    expect(bad.noTitle).toEqual(["back"]);
   });
 
   it("only Romix's own picture files (or inline pictures in the preview)", () => {

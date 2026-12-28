@@ -38,11 +38,15 @@ export async function storeCoverBytes(buf: Buffer, kind: string): Promise<string
 }
 
 export function registerCoverProtocol() {
-  protocol.handle("romix-cover", (req) => {
+  protocol.handle("romix-cover", async (req) => {
     const name = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, "");
     if (!/^[a-f0-9]{32}\.(jpg|png|webp)$/.test(name)) return new Response("Not found", { status: 404 });
     const file = join(paths.covers, name);
     if (!existsSync(file)) return new Response("Not found", { status: 404 });
-    return net.fetch(pathToFileURL(file).toString(), { bypassCustomProtocolHandlers: true });
+    const res = await net.fetch(pathToFileURL(file).toString(), { bypassCustomProtocolHandlers: true });
+    // Lets the app read the pixels (to frame a picture, or see how bright it is behind a title).
+    const headers = new Headers(res.headers);
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(res.body, { status: res.status, headers });
   });
 }

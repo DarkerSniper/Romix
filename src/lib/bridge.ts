@@ -1,4 +1,5 @@
 import type { BurnProgress, DepStatus, DriveInfo, PrepUpdate, Project, ProjectSummary, RomixBridge, UpdateInfo, UpdateState } from "../shared/api";
+import { defaultDesign, savedDesign } from "./insertDesign";
 import { mockMetadata } from "./mock";
 
 declare global {
@@ -136,9 +137,12 @@ const mockBridge: RomixBridge = {
   onDiscImported: () => () => {},
 
   listProjects: async () => previewProjects().map(summarize),
-  loadProject: async (id) => previewProjects().find((p) => p.id === id) ?? null,
+  loadProject: async (id) => {
+    const p = previewProjects().find((x) => x.id === id);
+    return p ? { ...p, inserts: savedDesign(p.inserts) } : null;
+  },
   async saveProject(p) {
-    const full: Project = { ...p, updatedAt: Date.now() };
+    const full: Project = { ...p, inserts: p.inserts ?? defaultDesign(), updatedAt: Date.now() };
     writePreviewProjects([full, ...previewProjects().filter((x) => x.id !== p.id)]);
     return summarize(full);
   },

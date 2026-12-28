@@ -13,8 +13,11 @@ export type FrontMode = "pictures" | "ring" | "wave" | "type";
 export type LayoutId = "none" | "one" | "cols2" | "rows2" | "big3" | "grid4" | "grid6" | "grid9" | "strip" | "stack";
 export type FontId = "sans" | "serif" | "mono" | "condensed";
 export type TitlePos = "bottom" | "top" | "center" | "hidden";
-export type BandStyle = "dark" | "light" | "none";
-export type TitleSize = "s" | "m" | "l";
+export type TitleStyle = "fade" | "shadow" | "outline" | "box" | "band" | "plain";
+export type TitleAlign = "left" | "center" | "right";
+export type TitleWeight = "regular" | "bold" | "black";
+/** The two parts whose title sits on pictures, each with its own title look. */
+export type TitlePart = "front" | "label";
 export type PresetId = "classic" | "dark" | "cream" | "songs";
 
 /** How an image is framed: zoom ≥ 1 over "fill the shape", pan −1…1 of the spare room, rotation in quarter turns. */
@@ -66,6 +69,28 @@ export interface SectionLook {
   accent: string;
 }
 
+/** How a title is set, and what keeps it readable over the pictures. */
+export interface TitleLook {
+  style: TitleStyle;
+  /** Colour behind the title: "auto" (black or white, to suit the picture) or #rrggbb. */
+  backing: string;
+  /** How strong the backing is, 0.1–1. */
+  strength: number;
+  /** "auto" (contrasts with what's behind it), "part" (the part's text colour) or #rrggbb. */
+  color: string;
+  /** Front cover only; the round label is always centred. */
+  align: TitleAlign;
+  /** 1 = the part's normal size. */
+  size: number;
+  subSize: number;
+  font: FontId | "same";
+  weight: TitleWeight;
+  /** Extra letter spacing in em. */
+  spacing: number;
+  caps: boolean;
+  subtitle: boolean;
+}
+
 export interface InsertDesign {
   v: 1;
   front: FrontMode;
@@ -84,8 +109,9 @@ export interface InsertDesign {
   ruler: boolean;
   font: FontId;
   titlePos: TitlePos;
-  band: BandStyle;
-  titleSize: TitleSize;
+  titles: Record<TitlePart, TitleLook>;
+  /** Parts printed without their title (the front uses titlePos "hidden"). */
+  noTitle: SectionId[];
   images: OwnImage[];
   sections: Partial<Record<SectionId, SectionLook>>;
   /** The round centre of the Ring design. */
@@ -93,6 +119,14 @@ export interface InsertDesign {
 }
 
 export const AUTO = "auto";
+/** Title colour: the same as the rest of the part's text. */
+export const PART = "part";
+
+export const TITLE_STYLE_LABEL: Record<TitleStyle, string> = { fade: "Fade", shadow: "Soft shadow", outline: "Outline", box: "Box", band: "Band", plain: "Plain text" };
+/** Smallest and largest title sizes; the label's stop where the text would reach the hole. */
+export const TITLE_SIZE: Record<TitlePart, [number, number]> = { front: [0.4, 2.5], label: [0.6, 1.6] };
+/** Parts whose title can be switched off, in the order they're listed. */
+export const titleSwitches = (format: InsertDesign["format"]): SectionId[] => (format === "booklet" ? ["insideLeft", "insideRight", "bookletBack", "back", "label"] : ["back", "label"]);
 
 export const SECTION_LABEL: Record<SectionId, string> = {
   front: "Front cover",
@@ -218,7 +252,7 @@ export function toHex(c?: string): string | undefined {
   return `#${[f(0), f(8), f(4)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 
-const luminance = (hex: string) => {
+export const luminance = (hex: string) => {
   const n = parseInt(hex.slice(1), 16);
   return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
 };
@@ -244,6 +278,38 @@ export function washColor(wash: number): string | null {
 
 /* ---------- defaults ---------- */
 
+export const defaultTitle = (part: TitlePart): TitleLook => ({
+  style: "fade",
+  backing: AUTO,
+  strength: 0.8,
+  color: AUTO,
+  align: "left",
+  size: part === "label" ? 1.2 : 1,
+  subSize: 1,
+  font: "same",
+  weight: "bold",
+  spacing: 0,
+  caps: false,
+  subtitle: true,
+});
+
+/** The titles of a design from before 0.8, which only had a band (dark, light, none) and three sizes. */
+function oldTitles(raw: Record<string, unknown>): Record<TitlePart, TitleLook> {
+  const plain: TitleLook = { ...defaultTitle("front"), style: "plain", color: PART };
+  const banded: TitleLook =
+    raw.band === "none" ? plain : raw.band === "light" ? { ...plain, style: "band", backing: "#ffffff", strength: 0.8, color: AUTO } : { ...plain, style: "band", backing: "#000000", strength: 0.62, color: AUTO };
+  const k = raw.titleSize === "s" ? 0.8 : raw.titleSize === "l" ? 1.3 : 1;
+  // Type and Waveform fronts never had a band; the others used a 6 mm title where 10 mm is now normal.
+  const front = raw.front === "type" || raw.front === "wave" ? { ...plain, size: k, subSize: k } : { ...banded, size: 0.6 * k, subSize: (3.4 / 4.2) * k };
+  return { front, label: { ...banded, size: 1, subSize: 1 } };
+}
+
+/** A saved disc's design as stored, brought up to date so it keeps printing the way it did. */
+export function savedDesign(raw: InsertDesign | undefined): InsertDesign {
+  const r = raw ?? { ...defaultDesign(), titles: undefined };
+  return { ...r, titles: r.titles ?? oldTitles(r as unknown as Record<string, unknown>), noTitle: r.noTitle ?? [] };
+}
+
 export function defaultDesign(): InsertDesign {
   return {
     v: 1,
@@ -256,8 +322,8 @@ export function defaultDesign(): InsertDesign {
     ruler: true,
     font: "sans",
     titlePos: "bottom",
-    band: "dark",
-    titleSize: "m",
+    titles: { front: defaultTitle("front"), label: defaultTitle("label") },
+    noTitle: [],
     images: [],
     sections: {},
   };
@@ -430,6 +496,29 @@ export function sanitizeDesign(raw: unknown, image: (url: unknown) => string | u
     };
   }
 
+  const old = oldTitles(r);
+  const rt = r.titles && typeof r.titles === "object" ? (r.titles as Record<string, unknown>) : undefined;
+  const title = (part: TitlePart): TitleLook => {
+    if (!rt) return old[part];
+    const t = (rt[part] && typeof rt[part] === "object" ? rt[part] : {}) as Record<string, unknown>;
+    const def = defaultTitle(part);
+    const [min, max] = TITLE_SIZE[part];
+    return {
+      style: pick(t.style, ["fade", "shadow", "outline", "box", "band", "plain"] as const, def.style),
+      backing: inkValue(t.backing),
+      strength: clampNum(t.strength, 0.1, 1, def.strength),
+      color: t.color === PART ? PART : inkValue(t.color),
+      align: pick(t.align, ["left", "center", "right"] as const, def.align),
+      size: clampNum(t.size, min, max, def.size),
+      subSize: clampNum(t.subSize, min, max, def.subSize),
+      font: pick(t.font, ["same", "sans", "serif", "mono", "condensed"] as const, def.font),
+      weight: pick(t.weight, ["regular", "bold", "black"] as const, def.weight),
+      spacing: clampNum(t.spacing, -0.05, 0.4, def.spacing),
+      caps: t.caps === true,
+      subtitle: t.subtitle !== false,
+    };
+  };
+
   const vol = r.volume === null ? null : r.volume === undefined ? undefined : Math.round(clampNum(r.volume, 1, 999, 1));
   return {
     v: 1,
@@ -447,8 +536,8 @@ export function sanitizeDesign(raw: unknown, image: (url: unknown) => string | u
     ruler: typeof r.ruler === "boolean" ? r.ruler : d.ruler,
     font: pick(r.font, ["sans", "serif", "mono", "condensed"] as const, d.font),
     titlePos: pick(r.titlePos, ["bottom", "top", "center", "hidden"] as const, d.titlePos),
-    band: pick(r.band, ["dark", "light", "none"] as const, d.band),
-    titleSize: pick(r.titleSize, ["s", "m", "l"] as const, d.titleSize),
+    titles: { front: title("front"), label: title("label") },
+    noTitle: titleSwitches("booklet").filter((id) => Array.isArray(r.noTitle) && r.noTitle.includes(id)),
     images,
     sections,
     ringCentre: r.ringCentre ? tile(r.ringCentre) : undefined,
