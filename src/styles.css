@@ -73,7 +73,8 @@ input, textarea { user-select: text; }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 1px; border-radius: 6px; }
 
 /* ---------- Layout ---------- */
-.app { position: relative; display: grid; grid-template-columns: 216px 1fr; height: 100%; }
+/* clip, not hidden: the app frame itself must never scroll, not even from focus. */
+.app { position: relative; display: grid; grid-template-columns: 216px 1fr; height: 100%; overflow: clip; }
 
 .sidebar { display: flex; flex-direction: column; padding: 18px 10px 14px; background: var(--sidebar); border-right: 1px solid var(--separator); }
 .brand { display: flex; align-items: center; gap: 8px; padding: 0 8px; margin-bottom: 22px; font-family: var(--font-display); font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
@@ -474,8 +475,9 @@ select:disabled { opacity: 0.5; }
 .seg-label { position: relative; }
 .slider { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--label-2); font-variant-numeric: tabular-nums; }
 .slider input { accent-color: var(--accent); width: 100px; }
-.toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-.toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.toggle { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+/* Kept inside its switch: anywhere else, focusing it scrolls the whole app out of view. */
+.toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; }
 .toggle-track { width: 32px; height: 18px; border-radius: 9px; background: var(--fill-2); position: relative; transition: background 0.2s var(--ease); }
 .toggle-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform 0.2s var(--ease); }
 .toggle input:checked + .toggle-track { background: var(--accent); }
