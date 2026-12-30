@@ -1,3 +1,5 @@
+import { DEDICATION_LIMITS, dedicationLook, readDedication, type DedicationPage } from "./dedication";
+
 /**
  * The saved look of a disc's printed inserts: which pictures go where, colours,
  * type and text. Stored with the disc (current disc, saved projects, Shelf
@@ -101,6 +103,8 @@ export interface InsertDesign {
   subtitle?: string;
   spine?: string;
   dedication?: string;
+  /** How the dedication looks in the booklet, with its heading and signature. */
+  dedicationPage: DedicationPage;
   /** Volume number: undefined = automatic (its place on the Shelf), null = none. */
   volume?: number | null;
   colorStrip: boolean;
@@ -307,7 +311,7 @@ function oldTitles(raw: Record<string, unknown>): Record<TitlePart, TitleLook> {
 /** A saved disc's design as stored, brought up to date so it keeps printing the way it did. */
 export function savedDesign(raw: InsertDesign | undefined): InsertDesign {
   const r = raw ?? { ...defaultDesign(), titles: undefined };
-  return { ...r, titles: r.titles ?? oldTitles(r as unknown as Record<string, unknown>), noTitle: r.noTitle ?? [] };
+  return { ...r, titles: r.titles ?? oldTitles(r as unknown as Record<string, unknown>), noTitle: r.noTitle ?? [], dedicationPage: readDedication(r.dedicationPage, r.dedication) };
 }
 
 export function defaultDesign(): InsertDesign {
@@ -324,6 +328,7 @@ export function defaultDesign(): InsertDesign {
     titlePos: "bottom",
     titles: { front: defaultTitle("front"), label: defaultTitle("label") },
     noTitle: [],
+    dedicationPage: dedicationLook("classic"),
     images: [],
     sections: {},
   };
@@ -430,7 +435,7 @@ const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v
 const colour = (v: unknown, fallback: string) => (isHex(v) ? v.toLowerCase() : fallback);
 const inkValue = (v: unknown) => (v === AUTO ? AUTO : isHex(v) ? v.toLowerCase() : AUTO);
 
-export const DESIGN_LIMITS = { images: 60, tiles: 9, text: 300, dedication: 160 } as const;
+export const DESIGN_LIMITS = { images: 60, tiles: 9, text: 300, dedication: DEDICATION_LIMITS.message } as const;
 const LAYOUTS: LayoutId[] = ["none", "one", "cols2", "rows2", "big3", "grid4", "grid6", "grid9", "strip", "stack"];
 const SECTIONS: SectionId[] = ["front", "back", "spine", "label", "bookletBack", "insideLeft", "insideRight"];
 
@@ -529,6 +534,7 @@ export function sanitizeDesign(raw: unknown, image: (url: unknown) => string | u
     subtitle: text(r.subtitle, DESIGN_LIMITS.text),
     spine: text(r.spine, DESIGN_LIMITS.text),
     dedication: text(r.dedication, DESIGN_LIMITS.dedication),
+    dedicationPage: readDedication(r.dedicationPage, r.dedication),
     volume: vol,
     colorStrip: typeof r.colorStrip === "boolean" ? r.colorStrip : d.colorStrip,
     qr: typeof r.qr === "boolean" ? r.qr : d.qr,

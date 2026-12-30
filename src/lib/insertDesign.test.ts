@@ -142,6 +142,16 @@ describe("saved designs are checked before use", () => {
     expect(bad.noTitle).toEqual(["back"]);
   });
 
+  it("dedications: old ones stay plain, long ones are kept, odd settings refused", () => {
+    expect(savedDesign({ v: 1, dedication: "For Mom" } as unknown as InsertDesign).dedicationPage.look).toBe("plain");
+    expect(savedDesign(undefined).dedicationPage.look).toBe("classic");
+    const d = sanitizeDesign({ dedication: "x\ny".repeat(900), dedicationPage: { look: "letter", place: "spine", font: "Comic", heading: "h".repeat(500), size: 99, frame: "url(x)", ink: "red;}", accent: "#ABCDEF", lined: "yes" } }, localImageUrl, keys)!;
+    expect(d.dedication).toHaveLength(1500);
+    expect(d.dedicationPage).toMatchObject({ look: "letter", place: "insideLeft", font: "script", size: 2.5, frame: "none", ink: AUTO, accent: "#abcdef", lined: true });
+    expect(d.dedicationPage.heading).toHaveLength(80);
+    expect(sanitizeDesign({ dedicationPage: { look: "constructor" } }, localImageUrl, keys)!.dedicationPage.look).toBe("classic");
+  });
+
   it("only Romix's own picture files (or inline pictures in the preview)", () => {
     expect(localImageUrl(img("d"))).toBe(img("d"));
     expect(localImageUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");

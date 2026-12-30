@@ -1,5 +1,7 @@
 import qrcode from "qrcode-generator";
 import { formatDiscTime, formatTime } from "./cd";
+import { DEDICATION_LIMITS, SMALL_TEXT, hasDedication, type DedicationPlace } from "./dedication";
+import { DEDICATION_CSS, dedicationFit, dedicationFontCss, dedicationHtml, type DedicationArea } from "./dedicationHtml";
 import {
   AUTO,
   FONT_STACK,
@@ -345,7 +347,11 @@ function backCard(input: InsertInput): string {
   const vol = esc(volumeLabel(input.volume));
   const spine = esc(input.spineText?.trim() || `${input.title} · ${input.subtitle?.trim() || mainArtist(input.tracks)}`);
   const url = d.qr ? listenUrl(input.tracks) : null;
-  const dedication = d.format === "single" && input.dedication?.trim() ? `<p class="dedication">${esc(input.dedication.trim())}</p>` : "";
+  const words = d.format === "single" ? (input.dedication?.trim() ?? "") : "";
+  const short = words.length > DEDICATION_LIMITS.short ? `${words.slice(0, DEDICATION_LIMITS.short - 1).trimEnd()}…` : words;
+  const dp = d.dedicationPage;
+  // The look's colour belongs to its own paper, so here only a colour that reads on the back card is used.
+  const dedication = short ? `<p class="dedication"${dp.look === "plain" ? "" : ` style="${dedicationFontCss(dp)}${dp.ink !== AUTO ? `color:${dp.ink}` : ""}"`}>${esc(short)}</p>` : "";
   const spineLook = lookOf(d, "spine", input.tracks);
   const backLook = lookOf(d, "back", input.tracks);
   const spineHtml = (left: boolean) =>
@@ -401,7 +407,32 @@ function labelPiece(input: InsertInput): string {
     <div class="lb" style="${band}"><div class="tt${box ? " box" : ""}" style="${look.text}${box}">${input.tracks.length} tracks · ${formatDiscTime(total)}${vol ? ` · ${vol}` : ""}${input.dateLabel ? ` · ${esc(input.dateLabel)}` : ""}</div></div>`.replace(/\n\s*/g, "");
 }
 
+/** Where a dedication can go on a booklet page, clear of a strip of colour or pictures. */
+function dedicationArea(input: InsertInput, place: DedicationPlace): DedicationArea {
+  const look = lookOf(input.design, place, input.tracks);
+  return { w: 120, h: 120, left: place === "bookletBack" && input.design.colorStrip ? 8 : 0, top: look.layout === "strip" ? STRIP_SHARE * sectionBox(place).h - B : 0 };
+}
+
+/** The dedication in place of a booklet page's own text, or null when it isn't there. */
+function dedicationOn(input: InsertInput, place: DedicationPlace): string | null {
+  const p = input.design.dedicationPage;
+  const message = input.dedication?.trim() ?? "";
+  if (p.place !== place || !hasDedication(p, message)) return null;
+  if (p.look === "plain") return `<div class="panel-inner center" style="${stripPad(place, input, B)}"><p class="dedication big" style="font-size:${plainSize(message)}mm">${esc(message)}</p></div>`;
+  return dedicationHtml(p, message, dedicationArea(input, place), esc);
+}
+const plainSize = (message: string) => +fitText(message, 5.2, 98, 92, 0.52).toFixed(2);
+
+/** How large the dedication's message prints in the booklet (mm), and whether that's hard to read. */
+export function dedicationSize(input: InsertInput): { mm: number; small: boolean } {
+  const p = input.design.dedicationPage;
+  const message = input.dedication?.trim() ?? "";
+  return p.look === "plain" ? { mm: plainSize(message), small: plainSize(message) < SMALL_TEXT } : dedicationFit(p, message, dedicationArea(input, p.place));
+}
+
 function bookletOutsideLeft(input: InsertInput): string {
+  const dedication = dedicationOn(input, "bookletBack");
+  if (dedication !== null) return `${input.design.colorStrip ? strip(input.tracks, true) : ""}${dedication}`;
   const total = input.tracks.reduce((n, t) => n + t.durationSec, 0);
   const url = input.design.qr ? listenUrl(input.tracks) : null;
   return `<div class="panel-inner" style="${stripPad("bookletBack", input, B)}">
@@ -416,11 +447,11 @@ function bookletOutsideLeft(input: InsertInput): string {
 function bookletInside(input: InsertInput): { left: string; right: string } {
   const sub = esc(input.subtitle?.trim() || mainArtist(input.tracks));
   const pad = stripPad("insideLeft", input, B);
-  const left = input.dedication?.trim()
-    ? `<div class="panel-inner center" style="${pad}"><p class="dedication big">${esc(input.dedication.trim())}</p></div>`
-    : !showsTitle(input.design, "insideLeft")
+  const left =
+    dedicationOn(input, "insideLeft") ??
+    (!showsTitle(input.design, "insideLeft")
       ? ""
-      : `<div class="panel-inner center" style="${pad}"><div class="panel-title">${esc(input.title)}</div><div class="back-sub">${sub}</div></div>`;
+      : `<div class="panel-inner center" style="${pad}"><div class="panel-title">${esc(input.title)}</div><div class="back-sub">${sub}</div></div>`);
   const right = `<div class="panel-inner" style="${stripPad("insideRight", input, B)}">${showsTitle(input.design, "insideRight") ? `<div class="back-title">Tracklist</div>` : ""}<ol class="roomy">${trackRows(input.tracks)}</ol></div>`;
   return { left, right };
 }
@@ -559,8 +590,7 @@ ol.roomy li { font-size: ${input.tracks.length > 18 ? 2.7 : 3.3}mm; line-height:
 li .n { color: var(--accent); opacity: .7; text-align: right } li .a { color: var(--faint) } li .d { color: var(--muted); font-variant-numeric: tabular-nums }
 li .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .dedication { font-size: 2.9mm; font-style: italic; color: var(--muted); margin: 2mm 0 0; line-height: 1.4 }
-.dedication.big { font-size: 5.2mm; line-height: 1.35; color: var(--ink); text-align: center }
-.back-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 3mm; font-size: 2.4mm; color: var(--faint); border-top: 0.15mm solid var(--line); padding-top: 1.8mm; margin-top: 2mm }
+.dedication.big { font-size: 5.2mm; line-height: 1.35; color: var(--ink); text-align: center; white-space: pre-line; overflow-wrap: anywhere }${DEDICATION_CSS}.back-foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 3mm; font-size: 2.4mm; color: var(--faint); border-top: 0.15mm solid var(--line); padding-top: 1.8mm; margin-top: 2mm }
 .qr-box, .qr-big { display: flex; flex-direction: column; align-items: center; gap: 0.6mm; color: var(--muted) }
 .qr-cap { font-size: 1.9mm } .qr-big { margin-top: 8mm } .qr-big .qr-cap { font-size: 2.6mm }
 .label { border-radius: 50%; border: 0.15mm solid #ccc; overflow: hidden }

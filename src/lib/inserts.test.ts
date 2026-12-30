@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PAPER, SIZES, buildInsertsHtml, insertPages, listenUrl, mainArtist, qrSvg, volumeLabel, type InsertInput } from "./inserts";
+import { DEDICATION_FONT_LABEL, DEDICATION_LOOK_LABEL, dedicationLook, type DedicationFont, type DedicationLookId, type DedicationPage } from "./dedication";
+import { dedicationSize } from "./inserts";
 import { defaultDesign, defaultLook, savedDesign, songKey, type InsertDesign, type TitleLook } from "./insertDesign";
 
 const tracks = Array.from({ length: 12 }, (_, i) => ({
@@ -90,13 +92,73 @@ describe("content", () => {
     expect(volumeLabel(7)).toBe("Vol. 07");
     expect(html({ volume: 7 })).toContain("Vol. 07");
     expect(html({ dedication: "For Mom" })).toContain("For Mom");
-    expect(html({ dedication: "For Mom" }, { format: "booklet" })).toContain('class="dedication big"');
+    expect(html({ dedication: "For Mom" }, { format: "booklet", dedicationPage: dedicationLook("plain") })).toContain('class="dedication big"');
   });
 });
 
 const front = (h: string) => h.slice(h.indexOf('class="piece front'), h.indexOf('class="piece back"'));
 const backCard = (h: string) => h.slice(h.indexOf('class="back-main'), h.indexOf('class="piece label'));
 const labelOf = (h: string) => h.slice(h.indexOf('class="piece label'));
+
+describe("dedication page", () => {
+  const page = (h: string) => h.slice(h.indexOf('class="panel left', h.indexOf("booklet inside")), h.indexOf('class="panel right', h.indexOf("booklet inside")));
+  const ded = (p: Partial<DedicationPage>, message = "Thank you for the long way home.", look: DedicationLookId = "classic") =>
+    html({ dedication: message }, { format: "booklet", dedicationPage: { ...dedicationLook(look, { heading: "For Mom", sign: "Sam" }), ...p } });
+  const size = (message: string, p: Partial<DedicationPage> = {}, look: DedicationLookId = "classic") =>
+    dedicationSize({ ...base, dedication: message, design: { ...baseDesign, format: "booklet", dedicationPage: { ...dedicationLook(look, { heading: "For Mom", sign: "Sam" }), ...p } } });
+
+  it("every look prints heading, message and signature instead of the disc's title", () => {
+    for (const look of Object.keys(DEDICATION_LOOK_LABEL).filter((l) => l !== "plain") as DedicationLookId[]) {
+      const h = page(ded({}, undefined, look));
+      for (const x of ["For Mom", "Thank you for the long way home.", "Sam"]) expect(h).toContain(x);
+      expect(h).not.toContain("Road Trip");
+    }
+  });
+
+  it("borders, ornaments, first letter, lines and card", () => {
+    const f = (p: Partial<DedicationPage>) => page(ded({ frame: "none", ornament: "none", ...p }));
+    expect(f({ frame: "corners" }).match(/dd-corner/g)?.length).toBe(4);
+    expect(f({ frame: "double" }).match(/dd-abs/g)?.length).toBe(2);
+    expect(f({})).not.toMatch(/dd-abs|<svg/);
+    for (const ornament of ["diamond", "heart", "stars", "quote"] as const) expect(f({ ornament })).toContain("<svg");
+    expect(f({ initial: true })).toContain("dd-text initial");
+    expect(f({ lined: true })).toContain("dd-rules");
+    expect(f({ card: true, cardColor: "#102030" })).toMatch(/background:#102030[\s\S]*color:#ffffff/); // readable by itself
+  });
+
+  it("on the booklet back it takes the place of the title, count and QR code", () => {
+    const h = html({ dedication: "Hello" }, { format: "booklet", qr: true, dedicationPage: dedicationLook("classic", { place: "bookletBack" }) });
+    const back = h.slice(h.indexOf('class="panel left'), h.indexOf('class="panel right'));
+    expect(back).toContain("Hello");
+    expect(back).not.toMatch(/back-title|qr-big|12 tracks/);
+    expect(page(h)).toContain("Road Trip"); // inside left is an ordinary page again
+  });
+
+  it("long messages shrink to fit, and very small text is flagged", () => {
+    expect(size("Short and sweet.")).toMatchObject({ mm: 4.2, small: false });
+    const long = "Every song here is one you sang in the car with the windows down. ".repeat(23).slice(0, 1500);
+    expect(size(long)).toMatchObject({ small: false }); // a full message still reads on the default look
+    expect(size(long).mm).toBeLessThan(4.2);
+    expect(size("one line\n".repeat(60)).small).toBe(true);
+  });
+
+  it("a single cover keeps a short dedication on the back card", () => {
+    const h = html({ dedication: "word ".repeat(60) }, { dedicationPage: dedicationLook("letter") });
+    const p = /<p class="dedication"[^>]*>([^<]*)</.exec(h)!;
+    expect(p[1].length).toBeLessThanOrEqual(160);
+    expect(p[1].endsWith("…")).toBe(true);
+    expect(p[0]).toContain("Segoe Script");
+  });
+
+  it("escapes the heading and signature", () => {
+    const h = ded({ heading: "<b>x", sign: "<i>y" }, "<script>z");
+    expect(h).not.toMatch(/<b>x|<i>y|<script>z/);
+  });
+
+  it("fonts can be mixed", () => {
+    for (const f of Object.keys(DEDICATION_FONT_LABEL) as DedicationFont[]) expect(page(ded({ headingFont: f }))).toContain('class="dd-head" style="font-family:');
+  });
+});
 
 describe("custom looks", () => {
   const mine = `romix-cover://c/${"c".repeat(32)}.jpg`;

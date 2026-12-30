@@ -5,7 +5,20 @@ import { CoverEditor } from "./CoverEditor";
 import type { Project, ProjectSummary, SavedTrack, ShelfEntry } from "../shared/api";
 import { bridge, isDesktop } from "../lib/bridge";
 import { titleBackdrop } from "../lib/backdrop";
-import { buildInsertsHtml, insertPages, listenUrl, mainArtist, PAPER, type InsertInput, type Paper } from "../lib/inserts";
+import {
+  DEDICATION_FONT_LABEL,
+  DEDICATION_LIMITS,
+  DEDICATION_LOOK_LABEL,
+  FRAME_LABEL,
+  ORNAMENT_LABEL,
+  dedicationLook,
+  hasDedication,
+  lookPaper,
+  type DedicationFont,
+  type DedicationLookId,
+  type DedicationPage,
+} from "../lib/dedication";
+import { buildInsertsHtml, dedicationSize, insertPages, listenUrl, mainArtist, PAPER, type InsertInput, type Paper } from "../lib/inserts";
 import {
   AUTO,
   FONT_LABEL,
@@ -247,6 +260,39 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
   const showTitles = (ids: SectionId[], show: boolean) =>
     update((d) => ({ ...d, noTitle: show ? d.noTitle.filter((x) => !ids.includes(x)) : [...new Set([...d.noTitle, ...ids])] }));
 
+  const dp = design.dedicationPage;
+  const setPage = (patch: Partial<DedicationPage>) => update((d) => ({ ...d, dedicationPage: { ...d.dedicationPage, ...patch } }));
+  /** Applies a look: its settings, and its paper colour on the page it's on (your pictures stay). */
+  const pickLook = (id: DedicationLookId) => {
+    update((d) => {
+      const page = dedicationLook(id, d.dedicationPage);
+      let cur = lookOf(d, page.place, tracks);
+      // The picture Card brought along goes with it, unless you chose or framed one.
+      if (d.dedicationPage.look === "card" && id !== "card" && cur.layout === "one" && !cur.tiles[0]?.ref && !cur.tiles[0]?.framed) cur = { ...cur, layout: "none", wash: 0 };
+      const paper = lookPaper(id);
+      const pictures = cur.layout !== "none" && cur.layout !== "strip";
+      const next: SectionLook = { ...cur, ...(paper ? { bg: paper, ink: AUTO, accent: AUTO } : {}) };
+      if (id === "card" && cur.layout === "none") next.layout = "one";
+      if (pictures && id !== "card") {
+        // Over pictures, automatic colours with a wash read better than the look's own.
+        page.ink = page.accent = AUTO;
+        if (next.wash === 0) next.wash = 0.45;
+      }
+      return { ...d, dedicationPage: page, sections: id === "plain" ? d.sections : { ...d.sections, [page.place]: next } };
+    });
+    if (design.format === "booklet") setSection(dp.place);
+  };
+
+  /** Moves the dedication to the other page together with its paper and pictures: the two pages trade places. */
+  const movePage = (place: DedicationPage["place"]) => {
+    update((d) => {
+      const from = d.dedicationPage.place;
+      if (from === place) return d;
+      return { ...d, dedicationPage: { ...d.dedicationPage, place }, sections: { ...d.sections, [place]: lookOf(d, from, tracks), [from]: lookOf(d, place, tracks) } };
+    });
+    setSection(place);
+  };
+
   /* ---------- volume number: automatic = the disc's place on the Shelf ---------- */
   const autoVolume = useMemo(() => {
     const ordered = [...shelf].sort((a, b) => a.burnedAt - b.burnedAt);
@@ -294,6 +340,8 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
   };
   const key = JSON.stringify(input);
   const previewHtml = useMemo(() => buildInsertsHtml({ ...input, highlight: sec }), [key, sec]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const dedicationNote = design.format === "booklet" && hasDedication(dp, input.dedication) ? dedicationSize(input) : null;
 
   const softCovers = tracks.filter((t) => !t.coverHi || (t.coverPx ?? 0) < 1000).length;
   const sharpest = Math.max(0, ...tracks.map((t) => t.coverPx ?? 0));
@@ -434,6 +482,18 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
         <span className="slider-value">{Math.round(value * 100)}%</span>
       </span>
     </label>
+  );
+  const choose = <T extends string>(label: string, value: T, onChange: (v: T) => void, labels: Record<T, string>) => (
+    <div className="form-row">
+      <span className="form-label">{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value as T)} aria-label={label}>
+        {(Object.keys(labels) as T[]).map((x) => (
+          <option key={x} value={x}>
+            {labels[x]}
+          </option>
+        ))}
+      </select>
+    </div>
   );
   const songColours = [...new Set(tracks.map((t) => toHex(t.color)).filter((c): c is string => Boolean(c)))].slice(0, 8);
   const colourRow = (value: string, onChange: (c: string) => void, label: string, auto?: boolean) => (
@@ -834,10 +894,6 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
             <span className="form-label">Spine</span>
             <input className="form-input" value={design.spine ?? ""} placeholder={`${input.title} · ${design.subtitle || mainArtist(tracks)}`} onChange={(e) => set("spine", e.target.value || undefined)} />
           </label>
-          <label className="form-row">
-            <span className="form-label">Dedication</span>
-            <input className="form-input" value={design.dedication ?? ""} placeholder="For Mom, summer 2026" maxLength={160} onChange={(e) => set("dedication", e.target.value || undefined)} />
-          </label>
           <div className="form-row">
             <span className="form-label">Volume number</span>
             <span className="form-actions">
@@ -852,6 +908,106 @@ export function InsertsPage({ current, currentProjectId, onCurrentDesign, onSave
               </span>
             </span>
           </div>
+        </div>
+
+        <h2 className="settings-heading">Dedication</h2>
+        <div className="form">
+          {design.format === "booklet" ? (
+            <>
+              <div className="look-row" role="radiogroup" aria-label="Dedication look">
+                {(Object.keys(DEDICATION_LOOK_LABEL) as DedicationLookId[]).map((id) => (
+                  <button key={id} role="radio" aria-checked={dp.look === id} className={`chip ${dp.look === id ? "is-active" : ""}`} onClick={() => pickLook(id)}>
+                    {DEDICATION_LOOK_LABEL[id]}
+                  </button>
+                ))}
+              </div>
+              <div className="form-row">
+                <span className="form-label">Page</span>
+                {seg(dp.place, movePage, [["insideLeft", "Inside left"], ["bookletBack", "Booklet back"]], "Dedication page")}
+              </div>
+              {dp.look !== "plain" && (
+                <label className="form-row">
+                  <span className="form-label">Heading</span>
+                  <input className="form-input" value={dp.heading ?? ""} placeholder="For Mom" maxLength={DEDICATION_LIMITS.heading} onChange={(e) => setPage({ heading: e.target.value || undefined })} />
+                </label>
+              )}
+            </>
+          ) : (
+            <p className="form-note dedication-note">A single cover has room for a short line on the back card. For a whole page, choose Booklet above.</p>
+          )}
+          <label className="form-row message-row">
+            <span className="form-label">
+              Message
+              <span className="design-hint">
+                {(design.dedication ?? "").length} / {design.format === "booklet" ? DEDICATION_LIMITS.message : DEDICATION_LIMITS.short}
+              </span>
+            </span>
+            <textarea
+              className="form-input message-input"
+              rows={design.format === "booklet" ? 7 : 3}
+              value={design.dedication ?? ""}
+              placeholder="Write something for whoever gets this disc"
+              maxLength={DEDICATION_LIMITS.message}
+              onChange={(e) => set("dedication", e.target.value || undefined)}
+            />
+          </label>
+          {design.format === "single" && (design.dedication ?? "").trim().length > DEDICATION_LIMITS.short && <p className="form-note is-warning dedication-note">Only the first {DEDICATION_LIMITS.short} characters fit on the back card. The rest is kept for the booklet.</p>}
+          {dedicationNote?.small && <p className="form-note is-warning dedication-note">This prints very small ({dedicationNote.mm.toFixed(1)} mm). Shorten the message, or lower the line spacing.</p>}
+          {design.format === "booklet" && dp.look !== "plain" && (
+            <>
+              <label className="form-row">
+                <span className="form-label">Signature</span>
+                <input className="form-input" value={dp.sign ?? ""} placeholder="With love, Sam" maxLength={DEDICATION_LIMITS.sign} onChange={(e) => setPage({ sign: e.target.value || undefined })} />
+              </label>
+              {choose("Heading font", dp.headingFont, (v) => setPage({ headingFont: v }), DEDICATION_FONT_LABEL)}
+              {choose<DedicationFont>("Message font", dp.font, (v) => setPage({ font: v }), DEDICATION_FONT_LABEL)}
+              {choose("Signature font", dp.signFont, (v) => setPage({ signFont: v }), DEDICATION_FONT_LABEL)}
+              {range("Message size", dp.size, (v) => setPage({ size: v }), 0.6, 2.5)}
+              {range("Heading size", dp.headingSize, (v) => setPage({ headingSize: v }), 0.4, 2.5)}
+              {range("Line spacing", dp.line, (v) => setPage({ line: v }), 1.1, 2.2)}
+              <div className="form-row">
+                <span className="form-label">Align text</span>
+                {seg(dp.align, (v) => setPage({ align: v }), [["left", "Left"], ["center", "Centre"], ["right", "Right"]], "Dedication alignment")}
+              </div>
+              {!dp.lined && choose("Place on the page", dp.position, (v) => setPage({ position: v }), { top: "Top", center: "Centre", bottom: "Bottom", split: "Heading top, message bottom" })}
+              {toggle("Italic message", dp.italic, (v) => setPage({ italic: v }))}
+              {toggle("Signature on the right", dp.signRight, (v) => setPage({ signRight: v }))}
+              {choose("Border", dp.frame, (v) => setPage({ frame: v }), FRAME_LABEL)}
+              {!dp.lined && choose("Ornament", dp.ornament, (v) => setPage({ ornament: v }), ORNAMENT_LABEL)}
+              {toggle("Large first letter", dp.initial, (v) => setPage({ initial: v }))}
+              {toggle("Lined paper", dp.lined, (v) => setPage({ lined: v }))}
+              {toggle("Card behind the text", dp.card, (v) => setPage({ card: v }))}
+              {dp.card && (
+                <div className="form-row">
+                  <span className="form-label">Card colour</span>
+                  {colourRow(dp.cardColor, (c) => setPage({ cardColor: c }), "Card colour", true)}
+                </div>
+              )}
+              <div className="form-row">
+                <span className="form-label">Dedication colour</span>
+                {colourRow(dp.ink, (c) => setPage({ ink: c }), "Dedication colour", true)}
+              </div>
+              <div className="form-row">
+                <span className="form-label">
+                  Decoration colour
+                  <span className="design-hint">Border, ornament, lines, first letter</span>
+                </span>
+                {colourRow(dp.accent, (c) => setPage({ accent: c }), "Decoration colour", true)}
+              </div>
+              <div className="form-row">
+                <span className="form-label" />
+                <button
+                  className="link-btn"
+                  onClick={() => {
+                    setSection(dp.place);
+                    document.querySelector(".section-chips")?.scrollIntoView({ block: "center" });
+                  }}
+                >
+                  Change this page's background and pictures
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
         <h2 className="settings-heading">Extras</h2>
